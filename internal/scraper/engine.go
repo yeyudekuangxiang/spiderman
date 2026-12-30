@@ -128,12 +128,15 @@ func (e *Engine) Start() error {
 		return goproxy.OkConnect, host
 	})
 	proxy.OnRequest().DoFunc(func(req *http.Request, ctx *goproxy.ProxyCtx) (*http.Request, *http.Response) {
-		e.onRequest(req)
+		body, _ := readAndReset(&req.Body)
+		ctx.UserData = body // 暂存请求体,供同一连接的响应阶段取用(请求体那时已被转发)
+		e.onRequest(req, body)
 		return req, nil
 	})
 	proxy.OnResponse().DoFunc(func(resp *http.Response, ctx *goproxy.ProxyCtx) *http.Response {
 		if resp != nil && resp.Request != nil {
-			e.onResponse(resp)
+			reqBody, _ := ctx.UserData.([]byte)
+			e.onResponse(resp, reqBody)
 		}
 		return resp
 	})
@@ -196,28 +199,24 @@ func ruleUsesResponse(r Rule) bool {
 	return false
 }
 
-func (e *Engine) onRequest(req *http.Request) {
-	rules := e.Rules()
-	var body []byte
-	read := false
-	for _, r := range rules {
+// onRequest 在请求阶段评估仅依赖请求的规则。body 由调用方读出并传入
+// (响应阶段已拿不到请求体,所以读取统一放在 DoFunc 里)。
+func (e *Engine) onRequest(req *http.Request, body []byte) {
+	for _, r := range e.Rules() {
 		if ruleUsesResponse(r) || !r.matches(req) {
 			continue
 		}
-		if !read {
-			body, _ = readAndReset(&req.Body)
-			read = true
-		}
-		e.evaluate(r, evalCtx{req: req, reqBody: body}, func() string { return dumpRequest(req) })
+		e.evaluate(r, evalCtx{req: req, reqBody: body}, func() string { return dumpRequest(req, body) })
 	}
 }
 
-func (e *Engine) onResponse(resp *http.Response) {
+// onResponse 在响应阶段评估涉及响应的规则。reqBody 是请求阶段暂存下来的请求体,
+// 响应体在这里按需读出一次。
+func (e *Engine) onResponse(resp *http.Response, reqBody []byte) {
 	req := resp.Request
-	rules := e.Rules()
 	var respBody []byte
 	read := false
-	for _, r := range rules {
+	for _, r := range e.Rules() {
 		if !ruleUsesResponse(r) || !r.matches(req) {
 			continue
 		}
@@ -225,9 +224,8 @@ func (e *Engine) onResponse(resp *http.Response) {
 			respBody, _ = readAndReset(&resp.Body)
 			read = true
 		}
-		reqBody, _ := readAndReset(&req.Body) // 通常已被上游消费,尽力而为
 		e.evaluate(r, evalCtx{req: req, reqBody: reqBody, resp: resp, respBody: respBody}, func() string {
-			return dumpRequest(req) + "\n\n----- 响应 -----\n" + dumpResponse(resp)
+			return dumpRequest(req, reqBody) + "\n\n----- 响应 -----\n" + dumpResponse(resp, respBody)
 		})
 	}
 }

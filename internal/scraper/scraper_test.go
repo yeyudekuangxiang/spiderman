@@ -264,3 +264,59 @@ func TestEngineMITM(t *testing.T) {
 		t.Fatalf("token = %q,期望 mitm-abc", v)
 	}
 }
+
+// 混合来源:条件与 token 字段取自请求体,其余字段取自响应体。
+// 这类规则在响应阶段评估,但请求体已在请求阶段暂存(ctx.UserData),仍能取到。
+// 用来锁定"请求体+响应体混合规则抓不到"的回归。
+func TestEngineMixedReqResp(t *testing.T) {
+	sink, ch := tokenSink(t)
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 读掉请求体,模拟上游消费——响应阶段再想读 req.Body 就是空的了。
+		_, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"d":{"nickName":"小明","mobile":"13800000000","cardNo":"VIP888"}}`)
+	}))
+	t.Cleanup(upstream.Close)
+	upHost := strings.TrimPrefix(upstream.URL, "https://")
+
+	ca, err := GenerateCA()
+	if err != nil {
+		t.Fatalf("生成 CA: %v", err)
+	}
+	e := New(Options{
+		Addr: "127.0.0.1:0", CA: ca,
+		UpstreamTLS: &tls.Config{InsecureSkipVerify: true},
+		Rules: []Rule{{
+			ID: "mix", Name: "静安大悦城", Domain: hostOnly(upHost),
+			Conditions: []Condition{{Name: "mallId", Source: SourceRequestJSON, Key: "body.MallId", Equals: "10024"}},
+			Fields: []Field{
+				{Name: "token", Source: SourceRequestJSON, Key: "body.Header.Token"},
+				{Name: "nickName", Source: SourceResponseJSON, Key: "body.d.nickName"},
+				{Name: "mobile", Source: SourceResponseJSON, Key: "body.d.mobile"},
+				{Name: "cardNo", Source: SourceResponseJSON, Key: "body.d.cardNo"},
+			},
+			Webhook: sink.URL, Enabled: true,
+		}},
+	})
+	startOnRandomPort(t, e)
+	t.Cleanup(func() { _ = e.Stop() })
+
+	cl := proxyClient(t, e.Addr(), &tls.Config{InsecureSkipVerify: true})
+	reqBody := `{"MallId":10024,"Header":{"Token":"req-token-xyz"}}`
+	resp, err := cl.Post(upstream.URL+"/api/GetUserAndMallCard", "application/json", strings.NewReader(reqBody))
+	if err != nil {
+		t.Fatalf("HTTPS 请求失败: %v", err)
+	}
+	resp.Body.Close()
+
+	v := waitWebhook(t, ch)
+	if v["_token"] != "req-token-xyz" || v["token"] != "req-token-xyz" {
+		t.Fatalf("token 应取自请求体 = %q,期望 req-token-xyz", v["token"])
+	}
+	if v["nickName"] != "小明" || v["mobile"] != "13800000000" || v["cardNo"] != "VIP888" {
+		t.Fatalf("响应体字段不对: %v", v)
+	}
+	if v["mallId"] != "10024" {
+		t.Fatalf("条件值应回传 mallId=10024,实际 %q", v["mallId"])
+	}
+}

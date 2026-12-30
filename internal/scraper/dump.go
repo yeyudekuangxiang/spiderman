@@ -11,11 +11,12 @@ import (
 const maxBodyDump = 8192
 
 // dumpRequest 把请求整理成可读全文:请求行 + 头 + 体(超长截断)。
-func dumpRequest(req *http.Request) string {
+// body 由调用方读出并传入,避免重复消费 req.Body。
+func dumpRequest(req *http.Request, body []byte) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s %s\n", req.Method, req.URL.String())
 	writeHeaders(&b, req.Header)
-	if body, _ := readAndReset(&req.Body); len(body) > 0 {
+	if len(body) > 0 {
 		b.WriteString("\n")
 		b.WriteString(truncateBody(body))
 	}
@@ -23,11 +24,12 @@ func dumpRequest(req *http.Request) string {
 }
 
 // dumpResponse 把响应整理成可读全文:状态行 + 头 + 体(超长截断)。
-func dumpResponse(resp *http.Response) string {
+// body 由调用方读出并传入,避免重复消费 resp.Body。
+func dumpResponse(resp *http.Response, body []byte) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s\n", resp.Status)
 	writeHeaders(&b, resp.Header)
-	if body, _ := readAndReset(&resp.Body); len(body) > 0 {
+	if len(body) > 0 {
 		b.WriteString("\n")
 		b.WriteString(truncateBody(body))
 	}
