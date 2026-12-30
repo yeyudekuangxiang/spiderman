@@ -35,20 +35,17 @@ func main() {
 		},
 	})
 	win := app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title:     "Spiderman · Token 抓取",
-		Width:     1100,
-		Height:    720,
-		MinWidth:  820,
-		MinHeight: 520,
-		// 实色不透明背景 + 标准标题栏:整条标题栏都能拖动,窗口四周也不再透出桌面。
-		BackgroundType:   application.BackgroundTypeSolid,
+		Name:             "main",
+		Title:            "Spiderman · Token 抓取",
+		Width:            1100,
+		Height:           760,
+		MinWidth:         900,
+		MinHeight:        600,
 		BackgroundColour: application.NewRGB(245, 247, 250),
-		// 禁用绿色按钮与全屏:不再双击进全屏/最大化。
+		// 禁用绿色按钮与进入全屏/缩放:不再双击全屏。标题栏保持标准样式(仅标题栏可拖)。
 		FullscreenButtonState: application.ButtonDisabled,
 		MaximiseButtonState:   application.ButtonDisabled,
 		Mac: application.MacWindow{
-			Backdrop:           application.MacBackdropNormal,
-			TitleBar:           application.MacTitleBarDefault,
 			CollectionBehavior: application.MacWindowCollectionBehaviorFullScreenNone,
 		},
 		URL: "/",
