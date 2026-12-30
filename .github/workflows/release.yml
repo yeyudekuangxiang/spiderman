@@ -1,0 +1,198 @@
+# 发布:在 master 上打 v 开头的标签并推送时,构建 macOS(通用)与 Windows 桌面版,
+# 发布到 GitHub Release。
+#
+#   git tag v0.1.0 && git push origin v0.1.0
+#
+# 标签格式 v主.次.修订(可带预发布后缀,如 v0.2.0-beta.1)。也可在 Actions 页手动运行(只产出构件,不发布)。
+
+name: 发布
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  WAILS_VERSION: v3.2.0
+  GO_VERSION: '1.26.x'
+  NODE_VERSION: '24'
+
+jobs:
+  prepare:
+    name: 检查版本
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      release: ${{ steps.v.outputs.release }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: v
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            tag="$GITHUB_REF_NAME"
+            if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::标签 ${tag} 格式应为 v主.次.修订,如 v0.1.0 或 v0.2.0-beta.1"
+              exit 1
+            fi
+            version="${tag#v}"
+            release=true
+          else
+            version="0.0.0-dev.$(git rev-parse --short HEAD)"
+            release=false
+          fi
+          prerelease=false
+          if [[ "$version" == *-* ]]; then prerelease=true; fi
+          { echo "version=$version"; echo "release=$release"; echo "prerelease=$prerelease"; } >> "$GITHUB_OUTPUT"
+          echo "版本:${version}(发布 Release:${release},预发布:${prerelease})"
+
+  test:
+    name: 测试
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: '${{ env.GO_VERSION }}' }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: 前端构建
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: Go 检查与测试
+        run: |
+          go vet ./internal/...
+          go test ./internal/...
+
+  macos:
+    name: 桌面版 macOS
+    needs: [prepare, test]
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: '${{ env.GO_VERSION }}' }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: 安装前端依赖与 wails3
+        run: |
+          (cd frontend && npm ci --no-audit --no-fund)
+          go install "github.com/wailsapp/wails/v3/cmd/wails3@${WAILS_VERSION}"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: 构建通用版 .app(Apple 芯片 + Intel)
+        run: |
+          wails3 task darwin:package:universal
+          lipo -archs bin/spiderman.app/Contents/MacOS/spiderman
+          codesign --verify --deep --strict bin/spiderman.app
+      - name: 打包
+        run: |
+          mkdir -p dist
+          ditto -c -k --keepParent bin/spiderman.app "dist/spiderman-${VERSION}-macos-universal.zip"
+          ls -la dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spiderman-macos
+          path: dist/*
+          if-no-files-found: error
+
+  windows:
+    name: 桌面版 Windows
+    needs: [prepare, test]
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    defaults:
+      run: { shell: bash }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: '${{ env.GO_VERSION }}' }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: 安装前端依赖与 wails3
+        run: |
+          (cd frontend && npm ci --no-audit --no-fund)
+          go install "github.com/wailsapp/wails/v3/cmd/wails3@${WAILS_VERSION}"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: 构建可执行文件
+        run: wails3 build
+      - name: 打包(免安装 zip)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path bin/spiderman.exe -DestinationPath "dist/spiderman-${env:VERSION}-windows-amd64-portable.zip"
+          Get-ChildItem dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spiderman-windows
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: 发布 Release
+    needs: [prepare, macos, windows]
+    if: needs.prepare.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: spiderman-*
+          path: dist
+          merge-multiple: true
+      - name: 生成校验值与说明
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -- * > SHA256SUMS.txt
+          cat > ../notes.md <<EOF
+          ## 下载
+
+          | 文件 | 说明 |
+          | --- | --- |
+          | spiderman-${VERSION}-macos-universal.zip | macOS 桌面版(Apple 芯片与 Intel 通用),解压后把 spiderman.app 拖到「应用程序」 |
+          | spiderman-${VERSION}-windows-amd64-portable.zip | Windows 桌面版免安装(需系统已有 WebView2,Win10/11 一般自带) |
+          | SHA256SUMS.txt | 所有文件的 SHA-256 校验值 |
+
+          **macOS 首次打开**:应用无 Apple 开发者签名,下载后先执行 \`xattr -dr com.apple.quarantine /Applications/spiderman.app\`,或在「系统设置 → 隐私与安全性」点「仍要打开」。
+          EOF
+      - name: 创建或更新 Release
+        run: |
+          set -euo pipefail
+          tag="v${VERSION}"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$tag" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            flags=()
+            if [[ "$PRERELEASE" == true ]]; then flags+=(--prerelease); fi
+            gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "spiderman ${tag}" --notes-file notes.md --generate-notes "${flags[@]}"
+          fi

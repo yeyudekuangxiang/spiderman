@@ -1,18 +1,26 @@
 <script setup lang="ts">
 import { ref, reactive, onMounted } from 'vue'
 import { Events } from '@wailsio/runtime'
-import { ScraperService, Status } from '../bindings/github.com/yeyudekuangxiang/spiderman'
-import { Rule, Source, CaptureEvent } from '../bindings/github.com/yeyudekuangxiang/spiderman/internal/scraper/models.js'
+import { ScraperService } from '../bindings/github.com/yeyudekuangxiang/spiderman'
+import type { Status } from '../bindings/github.com/yeyudekuangxiang/spiderman'
+import { Source, type Rule, type CaptureEvent } from '../bindings/github.com/yeyudekuangxiang/spiderman/internal/scraper/models.js'
 
-// 取值位置下拉选项(值与 Go 端 Source 常量一一对应)。
-const sourceOptions = [
+const sourceOptions: { value: Source; label: string }[] = [
   { value: Source.SourceRequestHeader, label: '请求头' },
   { value: Source.SourceRequestJSON, label: '请求体 JSON' },
   { value: Source.SourceRequestForm, label: '请求表单' },
   { value: Source.SourceResponseJSON, label: '响应体 JSON' },
   { value: Source.SourceResponseHeader, label: '响应头' },
 ]
-const sourceLabel = (v: string) => sourceOptions.find(o => o.value === v)?.label ?? v
+const sourceLabel = (v: Source) => sourceOptions.find(o => o.value === v)?.label ?? v
+
+function emptyRule(init: Partial<Rule> = {}): Rule {
+  return {
+    id: '', name: '', domain: '', path: '', method: '',
+    source: Source.SourceRequestHeader, key: '', webhook: '', enabled: true,
+    ...init,
+  }
+}
 
 const status = ref<Status | null>(null)
 const rules = ref<Rule[]>([])
@@ -21,9 +29,11 @@ const toast = ref('')
 const busy = ref(false)
 let toastTimer: ReturnType<typeof setTimeout>
 
-// 规则编辑器状态。
 const editorOpen = ref(false)
-const editing = reactive<Rule>(new Rule())
+const editing = reactive<Rule>(emptyRule())
+
+const detailOpen = ref(false)
+const detailItem = ref<CaptureEvent | null>(null)
 
 function flash(msg: string) {
   toast.value = msg
@@ -35,45 +45,33 @@ async function refreshStatus() {
   status.value = await ScraperService.GetStatus()
 }
 async function refreshRules() {
-  rules.value = await ScraperService.GetRules()
+  rules.value = (await ScraperService.GetRules()) ?? []
 }
 
-async function start() {
+async function wrap(fn: () => Promise<Status>, okMsg?: string, errPrefix = '操作失败') {
   busy.value = true
   try {
-    status.value = await ScraperService.StartProxy()
+    status.value = await fn()
+    if (okMsg) flash(okMsg)
   } catch (e: any) {
-    flash('启动失败：' + (e?.message ?? e))
+    flash(errPrefix + '：' + (e?.message ?? e))
   } finally {
     busy.value = false
   }
 }
-async function stop() {
-  busy.value = true
-  try {
-    status.value = await ScraperService.StopProxy()
-  } finally {
-    busy.value = false
-  }
-}
-async function prepareCA() {
-  busy.value = true
-  try {
-    status.value = await ScraperService.InstallCA()
-    flash(status.value?.caReady ? '证书已就绪' : '证书仍未就绪')
-  } catch (e: any) {
-    flash('准备证书失败：' + (e?.message ?? e))
-  } finally {
-    busy.value = false
-  }
-}
+const start = () => wrap(() => ScraperService.StartProxy(), undefined, '启动失败')
+const stop = () => wrap(() => ScraperService.StopProxy())
+const trustCA = () => wrap(() => ScraperService.TrustCA(), '已处理证书信任', '信任失败')
+const untrustCA = () => wrap(() => ScraperService.UntrustCA(), '已移除信任', '移除失败')
+const setProxy = () => wrap(() => ScraperService.SetSystemProxy(), '已设为系统代理', '设置失败')
+const restoreProxy = () => wrap(() => ScraperService.RestoreSystemProxy(), '已还原系统代理', '还原失败')
 
 function openNew() {
-  Object.assign(editing, new Rule({ enabled: true, source: Source.SourceRequestHeader }))
+  Object.assign(editing, emptyRule())
   editorOpen.value = true
 }
 function openEdit(r: Rule) {
-  Object.assign(editing, new Rule(JSON.parse(JSON.stringify(r))))
+  Object.assign(editing, emptyRule(), JSON.parse(JSON.stringify(r)))
   editorOpen.value = true
 }
 function closeEditor() {
@@ -85,7 +83,7 @@ async function saveRule() {
     return
   }
   try {
-    rules.value = await ScraperService.SaveRule(editing)
+    rules.value = (await ScraperService.SaveRule({ ...editing })) ?? []
     editorOpen.value = false
     flash('已保存')
   } catch (e: any) {
@@ -94,17 +92,19 @@ async function saveRule() {
 }
 async function removeRule(r: Rule) {
   if (!confirm(`删除规则「${r.name}」？`)) return
-  rules.value = await ScraperService.DeleteRule(r.id)
+  rules.value = (await ScraperService.DeleteRule(r.id)) ?? []
 }
 async function toggleEnabled(r: Rule) {
-  const copy = new Rule(JSON.parse(JSON.stringify(r)))
-  copy.enabled = !copy.enabled
-  rules.value = await ScraperService.SaveRule(copy)
+  rules.value = (await ScraperService.SaveRule({ ...r, enabled: !r.enabled })) ?? []
 }
 
+function openDetail(c: CaptureEvent) {
+  detailItem.value = c
+  detailOpen.value = true
+}
 function mask(tok: string) {
-  if (tok.length <= 12) return tok
-  return tok.slice(0, 6) + '…' + tok.slice(-4)
+  if (tok.length <= 14) return tok
+  return tok.slice(0, 8) + '…' + tok.slice(-4)
 }
 function copy(text: string) {
   navigator.clipboard?.writeText(text).then(() => flash('已复制到剪贴板'))
@@ -117,11 +117,10 @@ function fmtTime(iso: string) {
 onMounted(async () => {
   await Promise.all([refreshStatus(), refreshRules()])
   Events.On('token:captured', (e: { data: any }) => {
-    const ev = CaptureEvent.createFrom(e.data)
+    const ev = e.data as CaptureEvent
     captures.value.unshift(ev)
     if (captures.value.length > 50) captures.value.pop()
     flash(`抓到 ${ev.ruleName} 的 token` + (ev.webhook ? (ev.webhookOk ? '，已回传' : '，回传失败') : ''))
-    refreshStatus()
   })
 })
 </script>
@@ -141,19 +140,27 @@ onMounted(async () => {
       </div>
     </header>
 
-    <!-- 证书 / 代理提示 -->
-    <section class="card setup">
+    <!-- 证书 + 系统代理 -->
+    <section class="card">
       <div class="setup-row">
-        <span class="badge" :class="status?.caReady ? 'ok' : 'warn'">
-          {{ status?.caReady ? '证书就绪' : '证书未就绪' }}
+        <span class="badge" :class="status?.caTrusted ? 'ok' : 'warn'">
+          {{ status?.caTrusted ? '证书已信任' : '证书未信任' }}
         </span>
-        <code v-if="status?.caPath" class="path">{{ status?.caPath }}</code>
-        <span v-else-if="status?.caError" class="err">{{ status?.caError }}</span>
-        <button class="btn sm" :disabled="busy" @click="prepareCA">准备证书 (mkcert)</button>
+        <code v-if="status?.caPath" class="path ellipsis">{{ status?.caPath }}</code>
+        <span class="spacer"></span>
+        <button v-if="!status?.caTrusted" class="btn sm primary" :disabled="busy" @click="trustCA">信任证书</button>
+        <button v-else class="btn sm" :disabled="busy" @click="untrustCA">移除信任</button>
       </div>
+      <div class="setup-row">
+        <span class="muted">系统代理 → <code>{{ status?.addr || '127.0.0.1:8888' }}</code></span>
+        <span class="spacer"></span>
+        <button class="btn sm" :disabled="busy" @click="setProxy">设为系统代理</button>
+        <button class="btn sm" :disabled="busy" @click="restoreProxy">还原系统代理</button>
+      </div>
+      <p v-if="status?.error" class="err">{{ status?.error }}</p>
       <p class="hint">
-        抓包前：① 点「准备证书」把本地 CA 装进系统信任库；② 把系统 HTTP 代理设为
-        <code>{{ status?.addr || '127.0.0.1:8888' }}</code>；③ 打开对应小程序触发一次请求。用完停止代理并关掉系统代理即可。
+        ① 点「信任证书」把本地 CA 装进当前用户信任库（弹一次系统授权框）；② 点「设为系统代理」或手动设代理为
+        <code>{{ status?.addr || '127.0.0.1:8888' }}</code>；③ 启动代理后打开小程序触发请求。用完点「停止」「还原系统代理」。
       </p>
     </section>
 
@@ -163,7 +170,7 @@ onMounted(async () => {
         <h2>抓取规则</h2>
         <button class="btn sm primary" @click="openNew">+ 新增规则</button>
       </div>
-      <table class="rules">
+      <table class="grid">
         <thead>
           <tr>
             <th>启用</th><th>名称</th><th>域名</th><th>路径</th><th>方法</th>
@@ -179,8 +186,8 @@ onMounted(async () => {
             <td>{{ r.method || '任意' }}</td>
             <td>{{ sourceLabel(r.source) }}</td>
             <td><code>{{ r.key }}</code></td>
-            <td><span v-if="r.webhook" class="muted">已配置</span><span v-else class="muted">—</span></td>
-            <td class="row-actions">
+            <td><span class="muted">{{ r.webhook ? '已配置' : '—' }}</span></td>
+            <td class="row-ops">
               <button class="link" @click="openEdit(r)">编辑</button>
               <button class="link danger" @click="removeRule(r)">删除</button>
             </td>
@@ -194,12 +201,13 @@ onMounted(async () => {
 
     <!-- 抓取记录 -->
     <section class="card">
-      <div class="card-head"><h2>抓取记录</h2></div>
+      <div class="card-head"><h2>抓取记录</h2><span class="muted">点一条可查看请求全文</span></div>
       <ul class="log">
-        <li v-for="(c, i) in captures" :key="i">
+        <li v-for="(c, i) in captures" :key="i" class="clickable" @click="openDetail(c)">
           <span class="log-time">{{ fmtTime(c.capturedAt) }}</span>
           <span class="log-rule">{{ c.ruleName }}</span>
-          <code class="log-token" :title="c.token" @click="copy(c.token)">{{ mask(c.token) }}</code>
+          <code class="log-token">{{ mask(c.token) }}</code>
+          <span class="spacer"></span>
           <span v-if="c.webhook" class="badge" :class="c.webhookOk ? 'ok' : 'warn'">
             {{ c.webhookOk ? '已回传' : '回传失败' }}
           </span>
@@ -208,7 +216,7 @@ onMounted(async () => {
       </ul>
     </section>
 
-    <!-- 编辑器 -->
+    <!-- 规则编辑器 -->
     <div v-if="editorOpen" class="modal-mask" @click.self="closeEditor">
       <div class="modal">
         <h3>{{ editing.id ? '编辑规则' : '新增规则' }}</h3>
@@ -235,6 +243,23 @@ onMounted(async () => {
       </div>
     </div>
 
+    <!-- 抓取详情 -->
+    <div v-if="detailOpen && detailItem" class="modal-mask" @click.self="detailOpen = false">
+      <div class="modal wide">
+        <h3>{{ detailItem.ruleName }} · {{ detailItem.method }} {{ sourceLabel(detailItem.source) }}</h3>
+        <div class="kv"><span>URL</span><code class="ellipsis">{{ detailItem.url }}</code></div>
+        <div class="kv">
+          <span>Token</span>
+          <code class="token-full">{{ detailItem.token }}</code>
+          <button class="btn sm" @click="copy(detailItem.token)">复制</button>
+        </div>
+        <pre class="dump">{{ detailItem.detail }}</pre>
+        <div class="modal-actions">
+          <button class="btn" @click="detailOpen = false">关闭</button>
+        </div>
+      </div>
+    </div>
+
     <transition name="fade">
       <div v-if="toast" class="toast">{{ toast }}</div>
     </transition>
@@ -244,66 +269,75 @@ onMounted(async () => {
 <style>
 html, body, #app { margin: 0; height: 100%; }
 body {
-  background: #14161e;
-  color: #e7e9f0;
-  font: 14px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  background: #f5f7fa;
+  color: #1f2328;
+  font: 14px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
 }
 </style>
 
 <style scoped>
-.app { padding: 16px 20px 40px; max-width: 980px; margin: 0 auto; }
-.topbar { display: flex; align-items: center; gap: 16px; padding: 8px 0 16px; }
+.app { padding: 16px 22px 48px; max-width: 1040px; margin: 0 auto; }
+.topbar { display: flex; align-items: center; gap: 14px; padding: 6px 0 16px; }
 .brand { font-size: 18px; font-weight: 700; }
-.status { display: flex; align-items: center; gap: 8px; color: #aab; }
+.status { display: flex; align-items: center; gap: 8px; color: #6b7280; }
 .actions { margin-left: auto; }
-.dot { width: 9px; height: 9px; border-radius: 50%; background: #666; display: inline-block; }
-.dot.on { background: #35c46a; box-shadow: 0 0 8px #35c46a; }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: #9ca3af; display: inline-block; }
+.dot.on { background: #16a34a; box-shadow: 0 0 6px rgba(22,163,74,.6); }
 
-.card { background: #1c1f2b; border: 1px solid #2a2e3d; border-radius: 10px; padding: 14px 16px; margin-bottom: 16px; }
-.card-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
-.card-head h2 { font-size: 15px; margin: 0; }
-.setup-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.hint { color: #8a90a2; font-size: 12.5px; margin: 10px 0 0; }
+.card { background: #fff; border: 1px solid #e5e7eb; border-radius: 10px; padding: 14px 16px; margin-bottom: 16px; box-shadow: 0 1px 2px rgba(16,24,40,.04); }
+.card-head { display: flex; align-items: center; gap: 10px; justify-content: space-between; margin-bottom: 10px; }
+.card-head h2 { font-size: 15px; margin: 0; font-weight: 600; }
+.setup-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.setup-row:last-of-type { margin-bottom: 0; }
+.spacer { flex: 1; }
+.hint { color: #6b7280; font-size: 12.5px; margin: 10px 0 0; line-height: 1.6; }
+.err { color: #b42318; font-size: 12.5px; margin: 8px 0 0; }
 
-.btn { background: #2a2e3d; color: #e7e9f0; border: 1px solid #39405a; border-radius: 7px; padding: 7px 14px; cursor: pointer; }
-.btn:hover { background: #333a4f; }
-.btn.primary { background: #3b6cff; border-color: #3b6cff; }
-.btn.primary:hover { background: #2f5be0; }
-.btn.sm { padding: 5px 10px; font-size: 13px; }
+.btn { background: #fff; color: #1f2328; border: 1px solid #d0d7de; border-radius: 7px; padding: 7px 14px; cursor: pointer; font-size: 13px; }
+.btn:hover { background: #f3f4f6; }
+.btn.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
+.btn.primary:hover { background: #1d4ed8; }
+.btn.sm { padding: 5px 11px; }
 .btn:disabled { opacity: .5; cursor: not-allowed; }
 
-.rules { width: 100%; border-collapse: collapse; font-size: 13px; }
-.rules th, .rules td { text-align: left; padding: 7px 8px; border-bottom: 1px solid #262a38; }
-.rules th { color: #8a90a2; font-weight: 600; }
-.row-actions { white-space: nowrap; }
-.link { background: none; border: none; color: #6ea0ff; cursor: pointer; padding: 2px 6px; }
-.link.danger { color: #ff6b6b; }
-code { background: #11131b; padding: 1px 6px; border-radius: 4px; color: #c9d1e6; }
-.muted { color: #6a7080; }
+.grid { width: 100%; border-collapse: collapse; font-size: 13px; }
+.grid th, .grid td { text-align: left; padding: 8px 8px; border-bottom: 1px solid #eef0f3; }
+.grid th { color: #6b7280; font-weight: 600; }
+.row-ops { white-space: nowrap; }
+.link { background: none; border: none; color: #2563eb; cursor: pointer; padding: 2px 6px; font-size: 13px; }
+.link.danger { color: #dc2626; }
+code { background: #eef1f5; padding: 1px 6px; border-radius: 4px; color: #374151; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
+.muted { color: #6b7280; font-size: 12.5px; }
 .center { text-align: center; }
+.ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 520px; display: inline-block; vertical-align: bottom; }
 
-.badge { font-size: 12px; padding: 2px 8px; border-radius: 999px; }
-.badge.ok { background: rgba(53,196,106,.15); color: #52d487; }
-.badge.warn { background: rgba(255,170,0,.15); color: #ffb020; }
+.badge { font-size: 12px; padding: 2px 9px; border-radius: 999px; }
+.badge.ok { background: rgba(22,163,74,.12); color: #16a34a; }
+.badge.warn { background: rgba(217,119,6,.14); color: #b45309; }
 .path { font-size: 12px; }
-.err { color: #ff8080; font-size: 12px; }
 
 .log { list-style: none; margin: 0; padding: 0; font-size: 13px; }
-.log li { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px solid #262a38; }
-.log-time { color: #6a7080; width: 76px; }
+.log li { display: flex; align-items: center; gap: 10px; padding: 8px 4px; border-bottom: 1px solid #eef0f3; border-radius: 6px; }
+.log li.clickable { cursor: pointer; }
+.log li.clickable:hover { background: #f6f8fb; }
+.log-time { color: #6b7280; width: 78px; }
 .log-rule { font-weight: 600; min-width: 90px; }
-.log-token { cursor: pointer; }
 
-.modal-mask { position: fixed; inset: 0; background: rgba(0,0,0,.5); display: flex; align-items: center; justify-content: center; }
-.modal { background: #1c1f2b; border: 1px solid #2a2e3d; border-radius: 12px; padding: 20px; width: 440px; max-width: 92vw; }
-.modal h3 { margin: 0 0 14px; }
-.modal label { display: block; font-size: 12.5px; color: #aab; margin-bottom: 10px; }
+.modal-mask { position: fixed; inset: 0; background: rgba(17,24,39,.35); display: flex; align-items: center; justify-content: center; padding: 20px; }
+.modal { background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; padding: 20px; width: 440px; max-width: 94vw; box-shadow: 0 20px 48px rgba(16,24,40,.22); }
+.modal.wide { width: 760px; }
+.modal h3 { margin: 0 0 14px; font-size: 16px; }
+.modal label { display: block; font-size: 12.5px; color: #6b7280; margin-bottom: 10px; }
 .modal label.inline { display: flex; align-items: center; gap: 8px; }
-.modal input, .modal select { width: 100%; box-sizing: border-box; margin-top: 4px; background: #11131b; border: 1px solid #39405a; border-radius: 6px; color: #e7e9f0; padding: 7px 9px; }
+.modal input, .modal select { width: 100%; box-sizing: border-box; margin-top: 4px; background: #fff; border: 1px solid #d0d7de; border-radius: 6px; color: #1f2328; padding: 7px 9px; font-size: 13px; }
 .modal label.inline input { width: auto; margin-top: 0; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 8px; }
+.kv { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; font-size: 13px; }
+.kv > span:first-child { color: #6b7280; width: 46px; flex: none; }
+.token-full { word-break: break-all; }
+.dump { background: #f6f8fa; border: 1px solid #e5e7eb; border-radius: 8px; padding: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; max-height: 46vh; overflow: auto; margin: 0 0 12px; color: #24292f; }
 
-.toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: #2a2e3d; border: 1px solid #39405a; padding: 10px 18px; border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.4); }
+.toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); background: #1f2937; color: #fff; padding: 10px 18px; border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.25); font-size: 13px; }
 .fade-enter-active, .fade-leave-active { transition: opacity .3s; }
 .fade-enter-from, .fade-leave-to { opacity: 0; }
 </style>

@@ -46,7 +46,7 @@ func main() {
 			Backdrop:                application.MacBackdropTranslucent,
 			TitleBar:                application.MacTitleBarHiddenInset,
 		},
-		BackgroundColour: application.NewRGB(20, 22, 30),
+		BackgroundColour: application.NewRGB(245, 247, 250),
 		URL:              "/",
 	})
 

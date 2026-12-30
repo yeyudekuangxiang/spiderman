@@ -42,6 +42,8 @@ type CaptureEvent struct {
 	Key        string    `json:"key"`
 	Token      string    `json:"token"`
 	URL        string    `json:"url"`
+	Method     string    `json:"method"`
+	Detail     string    `json:"detail"` // 命中请求(及响应)的全文,供界面查看
 	CapturedAt time.Time `json:"capturedAt"`
 	Webhook    string    `json:"webhook,omitempty"`
 	WebhookOK  bool      `json:"webhookOk"`

@@ -13,27 +13,26 @@ import (
 
 // Status 是前端展示用的运行状态。
 type Status struct {
-	Running bool   `json:"running"`
-	Addr    string `json:"addr"`
-	CAReady bool   `json:"caReady"`
-	CAPath  string `json:"caPath"`
-	CAError string `json:"caError"`
+	Running   bool   `json:"running"`
+	Addr      string `json:"addr"`
+	CATrusted bool   `json:"caTrusted"`
+	CAPath    string `json:"caPath"`
+	Error     string `json:"error,omitempty"`
 }
 
 // ScraperService 把 scraper.Engine 包装成 Wails 服务,方法暴露给前端调用。
 type ScraperService struct {
-	mu      sync.Mutex
-	app     *application.App
-	rules   []scraper.Rule
-	ca      tls.Certificate
-	caPath  string
-	caReady bool
-	caErr   string
-	addr    string
-	engine  *scraper.Engine
+	mu     sync.Mutex
+	app    *application.App
+	rules  []scraper.Rule
+	ca     tls.Certificate
+	caPath string
+	caErr  string // 生成/加载 CA 时的错误(罕见,比如磁盘不可写)
+	addr   string
+	engine *scraper.Engine
 }
 
-// NewScraperService 加载规则与 CA(失败不阻塞启动,状态反映在 Status 里)。
+// NewScraperService 加载规则,并加载或生成持久化 CA。
 func NewScraperService() *ScraperService {
 	s := &ScraperService{addr: "127.0.0.1:8888"}
 	rules, err := scraper.LoadRules()
@@ -41,7 +40,13 @@ func NewScraperService() *ScraperService {
 		rules = scraper.DefaultRules()
 	}
 	s.rules = rules
-	s.loadCALocked()
+
+	ca, path, err := scraper.LoadOrCreateCA()
+	if err != nil {
+		s.caErr = err.Error()
+	} else {
+		s.ca, s.caPath = ca, path
+	}
 	return s
 }
 
@@ -52,29 +57,25 @@ func (s *ScraperService) SetApp(app *application.App) {
 	s.mu.Unlock()
 }
 
-func (s *ScraperService) loadCALocked() {
-	ca, path, err := scraper.LoadCA("", "")
-	if err != nil {
-		s.caReady, s.caErr, s.caPath = false, err.Error(), ""
-		return
-	}
-	s.ca, s.caPath, s.caReady, s.caErr = ca, path, true, ""
-}
-
-func (s *ScraperService) statusLocked() Status {
-	running := s.engine != nil && s.engine.Running()
-	addr := s.addr
-	if s.engine != nil {
-		addr = s.engine.Addr()
-	}
-	return Status{Running: running, Addr: addr, CAReady: s.caReady, CAPath: s.caPath, CAError: s.caErr}
-}
-
-// GetStatus 返回当前运行状态。
+// GetStatus 返回当前运行状态(含 CA 是否已被系统信任)。
 func (s *ScraperService) GetStatus() Status {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.statusLocked()
+	st := Status{
+		Running: s.engine != nil && s.engine.Running(),
+		Addr:    s.addr,
+		CAPath:  s.caPath,
+		Error:   s.caErr,
+	}
+	if s.engine != nil {
+		st.Addr = s.engine.Addr()
+	}
+	s.mu.Unlock()
+
+	// 信任检测要起子进程,放在锁外做,避免卡住其它方法。
+	if trusted, err := scraper.IsCATrusted(); err == nil {
+		st.CATrusted = trusted
+	}
+	return st
 }
 
 // GetRules 返回全部规则。
@@ -140,36 +141,42 @@ func (s *ScraperService) DeleteRule(id string) ([]scraper.Rule, error) {
 // SetListenAddr 修改监听地址,仅在未运行时允许。
 func (s *ScraperService) SetListenAddr(addr string) (Status, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.engine != nil && s.engine.Running() {
-		return s.statusLocked(), fmt.Errorf("请先停止代理再修改监听地址")
+	running := s.engine != nil && s.engine.Running()
+	if running {
+		s.mu.Unlock()
+		return s.GetStatus(), fmt.Errorf("请先停止代理再修改监听地址")
 	}
 	if addr != "" {
 		s.addr = addr
 	}
-	return s.statusLocked(), nil
+	s.mu.Unlock()
+	return s.GetStatus(), nil
 }
 
-// StartProxy 启动代理。证书未就绪时拒绝(MITM 需要可信 CA)。
+// StartProxy 启动代理。CA 若还没被系统信任,代理仍可启动,但被拦截的 HTTPS 会因
+// "证书不被信任"而失败,所以界面会提示先点【信任证书】。
 func (s *ScraperService) StartProxy() (Status, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.engine != nil && s.engine.Running() {
-		return s.statusLocked(), nil
+		s.mu.Unlock()
+		return s.GetStatus(), nil
 	}
-	if !s.caReady {
-		return s.statusLocked(), fmt.Errorf("证书未就绪,请先点【准备证书】: %s", s.caErr)
+	if s.caErr != "" {
+		s.mu.Unlock()
+		return s.GetStatus(), fmt.Errorf("CA 不可用: %s", s.caErr)
 	}
 	e := scraper.New(scraper.Options{
 		CA: s.ca, CAPath: s.caPath, Rules: s.rules, Addr: s.addr,
 		OnCapture: s.emitCapture,
 	})
 	if err := e.Start(); err != nil {
-		return s.statusLocked(), err
+		s.mu.Unlock()
+		return s.GetStatus(), err
 	}
 	s.engine = e
 	s.addr = e.Addr()
-	return s.statusLocked(), nil
+	s.mu.Unlock()
+	return s.GetStatus(), nil
 }
 
 // StopProxy 停止代理。
@@ -184,16 +191,48 @@ func (s *ScraperService) StopProxy() (Status, error) {
 	return s.GetStatus(), nil
 }
 
-// InstallCA 运行 mkcert -install 把本地 CA 装进系统信任库,然后重新加载 CA。
-func (s *ScraperService) InstallCA() (Status, error) {
-	if err := scraper.EnsureMkcertInstalled(); err != nil {
-		return s.GetStatus(), err
-	}
+// TrustCA 把自建 CA 装进系统信任库(弹系统授权框)。
+func (s *ScraperService) TrustCA() (Status, error) {
 	s.mu.Lock()
-	s.loadCALocked()
-	st := s.statusLocked()
+	path, caErr := s.caPath, s.caErr
 	s.mu.Unlock()
-	return st, nil
+	if caErr != "" {
+		return s.GetStatus(), fmt.Errorf("CA 不可用: %s", caErr)
+	}
+	if err := scraper.TrustCA(path); err != nil {
+		return s.GetStatus(), fmt.Errorf("信任证书失败(可能取消了授权): %w", err)
+	}
+	return s.GetStatus(), nil
+}
+
+// UntrustCA 从系统信任库移除自建 CA(弹系统授权框)。
+func (s *ScraperService) UntrustCA() (Status, error) {
+	if err := scraper.UntrustCA(); err != nil {
+		return s.GetStatus(), fmt.Errorf("移除信任失败(可能取消了授权): %w", err)
+	}
+	return s.GetStatus(), nil
+}
+
+// SetSystemProxy 一键把系统代理指向本工具监听地址。
+func (s *ScraperService) SetSystemProxy() (Status, error) {
+	s.mu.Lock()
+	addr := s.addr
+	if s.engine != nil {
+		addr = s.engine.Addr()
+	}
+	s.mu.Unlock()
+	if err := scraper.SetSystemProxy(addr); err != nil {
+		return s.GetStatus(), fmt.Errorf("设置系统代理失败: %w", err)
+	}
+	return s.GetStatus(), nil
+}
+
+// RestoreSystemProxy 一键关闭系统代理。
+func (s *ScraperService) RestoreSystemProxy() (Status, error) {
+	if err := scraper.RestoreSystemProxy(); err != nil {
+		return s.GetStatus(), fmt.Errorf("还原系统代理失败: %w", err)
+	}
+	return s.GetStatus(), nil
 }
 
 func (s *ScraperService) emitCapture(ev scraper.CaptureEvent) {

@@ -4,39 +4,59 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha1"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
 	"math/big"
-	"os/exec"
+	"os"
 	"path/filepath"
-	"strings"
 	"time"
 )
 
-// LoadCA 取得一个可用于 MITM 动态签证书的 CA:
-//   - certPath/keyPath 都非空时,直接用这对文件
-//   - 否则用 mkcert 的根 CA(mkcert -CAROOT 目录下的 rootCA.pem / rootCA-key.pem)
-//
-// 返回 CA、实际使用的证书路径。都不可用时返回错误,调用方可退回 GenerateCA 自建。
-func LoadCA(certPath, keyPath string) (tls.Certificate, string, error) {
-	if certPath != "" && keyPath != "" {
-		ca, err := caFromFiles(certPath, keyPath)
-		return ca, certPath, err
+// caCommonName 自建 CA 的 CN,用于信任库里的查找与删除,取一个独特名字避免冲突。
+const caCommonName = "Spiderman Local CA"
+
+func caDir() (string, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
 	}
-	root, err := mkcertCAROOT()
+	return filepath.Join(dir, "spiderman"), nil
+}
+
+// CAPaths 返回 CA 证书与私钥的文件路径。
+func CAPaths() (certPath, keyPath string, err error) {
+	dir, err := caDir()
+	if err != nil {
+		return "", "", err
+	}
+	return filepath.Join(dir, "rootCA.pem"), filepath.Join(dir, "rootCA-key.pem"), nil
+}
+
+// LoadOrCreateCA 加载已持久化的 CA;不存在则生成并落盘。CA 固定不变,这样装进
+// 信任库一次之后,重启/重装都沿用同一个,无需反复信任。返回 CA 与证书文件路径。
+func LoadOrCreateCA() (tls.Certificate, string, error) {
+	certPath, keyPath, err := CAPaths()
 	if err != nil {
 		return tls.Certificate{}, "", err
 	}
-	c := filepath.Join(root, "rootCA.pem")
-	k := filepath.Join(root, "rootCA-key.pem")
-	ca, err := caFromFiles(c, k)
-	return ca, c, err
+	if fileExists(certPath) && fileExists(keyPath) {
+		ca, err := loadCA(certPath, keyPath)
+		return ca, certPath, err
+	}
+	ca, err := generateAndPersistCA(certPath, keyPath)
+	return ca, certPath, err
 }
 
-func caFromFiles(certPath, keyPath string) (tls.Certificate, error) {
+func fileExists(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && !st.IsDir()
+}
+
+func loadCA(certPath, keyPath string) (tls.Certificate, error) {
 	ca, err := tls.LoadX509KeyPair(certPath, keyPath)
 	if err != nil {
 		return tls.Certificate{}, fmt.Errorf("加载 CA 失败: %w", err)
@@ -47,61 +67,42 @@ func caFromFiles(certPath, keyPath string) (tls.Certificate, error) {
 	return ca, nil
 }
 
-// mkcertCAROOT 运行 `mkcert -CAROOT` 得到根证书目录。
-func mkcertCAROOT() (string, error) {
-	bin, err := exec.LookPath("mkcert")
-	if err != nil {
-		return "", fmt.Errorf("未找到 mkcert,可先安装(mac: brew install mkcert): %w", err)
-	}
-	out, err := exec.Command(bin, "-CAROOT").Output()
-	if err != nil {
-		return "", fmt.Errorf("运行 mkcert -CAROOT 失败: %w", err)
-	}
-	root := strings.TrimSpace(string(out))
-	if root == "" {
-		return "", fmt.Errorf("mkcert -CAROOT 返回空")
-	}
-	return root, nil
-}
-
-// EnsureMkcertInstalled 运行 `mkcert -install`,把本地 CA 装进系统信任库。
-func EnsureMkcertInstalled() error {
-	bin, err := exec.LookPath("mkcert")
-	if err != nil {
-		return fmt.Errorf("未找到 mkcert: %w", err)
-	}
-	if out, err := exec.Command(bin, "-install").CombinedOutput(); err != nil {
-		return fmt.Errorf("mkcert -install 失败: %v: %s", err, strings.TrimSpace(string(out)))
-	}
-	return nil
-}
-
-// GenerateCA 生成一个自签 CA(用于测试,或没装 mkcert 时兜底)。
-// 自建的 CA 不在任何系统信任库里,真实抓包仍建议用 mkcert。
-func GenerateCA() (tls.Certificate, error) {
+// newCAPEM 在内存里生成一对 CA 证书/私钥的 PEM。
+func newCAPEM() (certPEM, keyPEM []byte, err error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return tls.Certificate{}, err
+		return nil, nil, err
 	}
+	pubDER, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		return nil, nil, err
+	}
+	skid := sha1.Sum(pubDER)
 	tmpl := &x509.Certificate{
 		SerialNumber:          big.NewInt(time.Now().UnixNano()),
-		Subject:               pkix.Name{CommonName: "spiderman local CA"},
+		Subject:               pkix.Name{CommonName: caCommonName, Organization: []string{"Spiderman"}},
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().AddDate(10, 0, 0),
 		IsCA:                  true,
-		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign | x509.KeyUsageDigitalSignature,
 		BasicConstraintsValid: true,
+		MaxPathLenZero:        true,
+		SubjectKeyId:          skid[:],
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
-		return tls.Certificate{}, err
+		return nil, nil, err
 	}
 	keyDER, err := x509.MarshalECPrivateKey(key)
 	if err != nil {
-		return tls.Certificate{}, err
+		return nil, nil, err
 	}
-	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	certPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM = pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	return certPEM, keyPEM, nil
+}
+
+func keyPairWithLeaf(certPEM, keyPEM []byte) (tls.Certificate, error) {
 	ca, err := tls.X509KeyPair(certPEM, keyPEM)
 	if err != nil {
 		return tls.Certificate{}, err
@@ -110,4 +111,30 @@ func GenerateCA() (tls.Certificate, error) {
 		return tls.Certificate{}, err
 	}
 	return ca, nil
+}
+
+func generateAndPersistCA(certPath, keyPath string) (tls.Certificate, error) {
+	certPEM, keyPEM, err := newCAPEM()
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	if err := os.MkdirAll(filepath.Dir(certPath), 0o755); err != nil {
+		return tls.Certificate{}, err
+	}
+	if err := os.WriteFile(certPath, certPEM, 0o644); err != nil {
+		return tls.Certificate{}, err
+	}
+	if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
+		return tls.Certificate{}, err
+	}
+	return keyPairWithLeaf(certPEM, keyPEM)
+}
+
+// GenerateCA 生成一个一次性(不落盘)的 CA,主要给测试用。
+func GenerateCA() (tls.Certificate, error) {
+	certPEM, keyPEM, err := newCAPEM()
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	return keyPairWithLeaf(certPEM, keyPEM)
 }

@@ -179,7 +179,7 @@ func (e *Engine) onRequest(req *http.Request) {
 		if val, err := extractFromRequest(r, req); err != nil {
 			e.log.Debug("请求未取到值", "rule", r.Name, "err", err)
 		} else {
-			e.handleToken(r, req, val)
+			e.handleToken(r, req, val, func() string { return dumpRequest(req) })
 		}
 	}
 }
@@ -193,22 +193,31 @@ func (e *Engine) onResponse(resp *http.Response) {
 		if val, err := extractFromResponse(r, resp); err != nil {
 			e.log.Debug("响应未取到值", "rule", r.Name, "err", err)
 		} else {
-			e.handleToken(r, req, val)
+			e.handleToken(r, req, val, func() string {
+				return dumpRequest(req) + "\n\n----- 响应 -----\n" + dumpResponse(resp)
+			})
 		}
 	}
 }
 
 // handleToken 去重(同一规则同一值只处理一次),然后异步回传 webhook、通知前端,
 // 避免阻塞被拦截的那条请求。
-func (e *Engine) handleToken(r Rule, req *http.Request, token string) {
+func (e *Engine) handleToken(r Rule, req *http.Request, token string, detail func() string) {
+	if token == "" { // 空值不算抓到
+		return
+	}
 	e.mu.Lock()
-	if e.lastSent[r.ID] == token {
+	if e.lastSent[r.ID] == token { // 相同 token 只处理一次,有新值才再处理
 		e.mu.Unlock()
 		return
 	}
 	e.lastSent[r.ID] = token
 	e.mu.Unlock()
 
+	d := ""
+	if detail != nil {
+		d = detail()
+	}
 	ev := CaptureEvent{
 		RuleID:     r.ID,
 		RuleName:   r.Name,
@@ -217,6 +226,8 @@ func (e *Engine) handleToken(r Rule, req *http.Request, token string) {
 		Key:        r.Key,
 		Token:      token,
 		URL:        req.URL.String(),
+		Method:     req.Method,
+		Detail:     d,
 		CapturedAt: time.Now(),
 		Webhook:    r.Webhook,
 		WebhookOK:  true,
