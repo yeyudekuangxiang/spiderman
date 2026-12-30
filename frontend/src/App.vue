@@ -39,6 +39,22 @@ const editing = reactive<EditRule>(emptyRule() as EditRule)
 const detailOpen = ref(false)
 const detailItem = ref<CaptureEvent | null>(null)
 
+// WKWebView 不弹原生 confirm,用应用内确认框代替。
+const confirmState = reactive<{ open: boolean; text: string; onYes: (() => void) | null }>({
+  open: false, text: '', onYes: null,
+})
+function askConfirm(text: string, onYes: () => void) {
+  confirmState.text = text
+  confirmState.onYes = onYes
+  confirmState.open = true
+}
+function confirmYes() {
+  const fn = confirmState.onYes
+  confirmState.open = false
+  confirmState.onYes = null
+  if (fn) fn()
+}
+
 function flash(msg: string) {
   toast.value = msg
   clearTimeout(toastTimer)
@@ -107,9 +123,11 @@ async function saveRule() {
     flash('保存失败：' + (e?.message ?? e))
   }
 }
-async function removeRule(r: Rule) {
-  if (!confirm(`删除规则「${r.name}」？`)) return
-  rules.value = (await ScraperService.DeleteRule(r.id)) ?? []
+function removeRule(r: Rule) {
+  askConfirm(`删除规则「${r.name}」？`, async () => {
+    rules.value = (await ScraperService.DeleteRule(r.id)) ?? []
+    flash('已删除')
+  })
 }
 async function toggleEnabled(r: Rule) {
   rules.value = (await ScraperService.SaveRule({ ...r, enabled: !r.enabled })) ?? []
@@ -328,6 +346,18 @@ onMounted(async () => {
       </div>
     </div>
 
+    <!-- 确认框 -->
+    <div v-if="confirmState.open" class="modal-mask" @click.self="confirmState.open = false">
+      <div class="modal">
+        <h3>确认</h3>
+        <p class="confirm-text">{{ confirmState.text }}</p>
+        <div class="modal-actions">
+          <button class="btn" @click="confirmState.open = false">取消</button>
+          <button class="btn primary" @click="confirmYes">确定</button>
+        </div>
+      </div>
+    </div>
+
     <transition name="fade">
       <div v-if="toast" class="toast">{{ toast }}</div>
     </transition>
@@ -396,6 +426,7 @@ code { background: #eef1f5; padding: 1px 6px; border-radius: 4px; color: #374151
 .modal.wide { width: 720px; }
 .modal.scroll { max-height: 86vh; overflow: auto; }
 .modal h3 { margin: 0 0 14px; font-size: 16px; }
+.confirm-text { margin: 0 0 14px; color: #374151; font-size: 13px; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
 .modal label { display: block; font-size: 12.5px; color: #6b7280; margin-bottom: 10px; }
 .modal label.mt { margin-top: 6px; }
