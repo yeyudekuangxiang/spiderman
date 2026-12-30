@@ -97,3 +97,45 @@ func osascriptAdmin(shellCmd string) error {
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
+
+// IsSystemProxyOn 检测系统代理当前是否已指向 hostport(只读,不需要提权)。
+func IsSystemProxyOn(hostport string) bool {
+	host, port, err := net.SplitHostPort(hostport)
+	if err != nil {
+		return false
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		svc, err := primaryNetworkService()
+		if err != nil {
+			return false
+		}
+		out, _ := exec.Command("networksetup", "-getwebproxy", svc).Output()
+		return parseDarwinProxyOn(string(out), host, port)
+	case "windows":
+		en, _ := exec.Command("reg", "query", winProxyKey, "/v", "ProxyEnable").Output()
+		if !strings.Contains(string(en), "0x1") {
+			return false
+		}
+		sv, _ := exec.Command("reg", "query", winProxyKey, "/v", "ProxyServer").Output()
+		return strings.Contains(string(sv), hostport)
+	default:
+		return false
+	}
+}
+
+func parseDarwinProxyOn(out, host, port string) bool {
+	enabled, server, p := false, "", ""
+	for _, ln := range strings.Split(out, "\n") {
+		ln = strings.TrimSpace(ln)
+		switch {
+		case strings.HasPrefix(ln, "Enabled:"):
+			enabled = strings.Contains(ln, "Yes")
+		case strings.HasPrefix(ln, "Server:"):
+			server = strings.TrimSpace(strings.TrimPrefix(ln, "Server:"))
+		case strings.HasPrefix(ln, "Port:"):
+			p = strings.TrimSpace(strings.TrimPrefix(ln, "Port:"))
+		}
+	}
+	return enabled && server == host && p == port
+}

@@ -12,9 +12,6 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
-import * as application$0 from "../../wailsapp/wails/v3/pkg/application/models.js";
-// eslint-disable-next-line @typescript-eslint/ban-ts-comment
-// @ts-ignore: Unused imports
 import * as scraper$0 from "./internal/scraper/models.js";
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
@@ -36,7 +33,7 @@ export function GetRules(): $CancellablePromise<scraper$0.Rule[] | null> {
 }
 
 /**
- * GetStatus 返回当前运行状态(含 CA 是否已被系统信任)。
+ * GetStatus 返回当前运行状态(含证书信任、系统代理是否已开)。
  */
 export function GetStatus(): $CancellablePromise<$models.Status> {
     return $Call.ByID(2364969823);
@@ -57,13 +54,6 @@ export function SaveRule(r: scraper$0.Rule): $CancellablePromise<scraper$0.Rule[
 }
 
 /**
- * SetApp 由 main 在创建 app 后注入,用于抓到 token 时向前端发事件。
- */
-export function SetApp(app: application$0.App | null): $CancellablePromise<void> {
-    return $Call.ByID(77450392, app);
-}
-
-/**
  * SetListenAddr 修改监听地址,仅在未运行时允许。
  */
 export function SetListenAddr(addr: string): $CancellablePromise<$models.Status> {
@@ -78,8 +68,7 @@ export function SetSystemProxy(): $CancellablePromise<$models.Status> {
 }
 
 /**
- * StartProxy 启动代理。CA 若还没被系统信任,代理仍可启动,但被拦截的 HTTPS 会因
- * "证书不被信任"而失败,所以界面会提示先点【信任证书】。
+ * StartProxy 启动代理。
  */
 export function StartProxy(): $CancellablePromise<$models.Status> {
     return $Call.ByID(352338543);
@@ -93,14 +82,14 @@ export function StopProxy(): $CancellablePromise<$models.Status> {
 }
 
 /**
- * TrustCA 把自建 CA 装进系统信任库(弹系统授权框)。
+ * TrustCA 把自建 CA 装进当前用户信任域(弹系统授权框)。
  */
 export function TrustCA(): $CancellablePromise<$models.Status> {
     return $Call.ByID(3962173135);
 }
 
 /**
- * UntrustCA 从系统信任库移除自建 CA(弹系统授权框)。
+ * UntrustCA 从当前用户信任域移除自建 CA(弹系统授权框)。
  */
 export function UntrustCA(): $CancellablePromise<$models.Status> {
     return $Call.ByID(3396221754);

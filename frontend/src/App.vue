@@ -63,8 +63,8 @@ const start = () => wrap(() => ScraperService.StartProxy(), undefined, '启动�
 const stop = () => wrap(() => ScraperService.StopProxy())
 const trustCA = () => wrap(() => ScraperService.TrustCA(), '已处理证书信任', '信任失败')
 const untrustCA = () => wrap(() => ScraperService.UntrustCA(), '已移除信任', '移除失败')
-const setProxy = () => wrap(() => ScraperService.SetSystemProxy(), '已设为系统代理', '设置失败')
-const restoreProxy = () => wrap(() => ScraperService.RestoreSystemProxy(), '已还原系统代理', '还原失败')
+const setProxy = () => wrap(() => ScraperService.SetSystemProxy(), '系统代理已开启', '开启失败')
+const restoreProxy = () => wrap(() => ScraperService.RestoreSystemProxy(), '系统代理已关闭', '关闭失败')
 
 function openNew() {
   Object.assign(editing, emptyRule())
@@ -152,15 +152,18 @@ onMounted(async () => {
         <button v-else class="btn sm" :disabled="busy" @click="untrustCA">移除信任</button>
       </div>
       <div class="setup-row">
-        <span class="muted">系统代理 → <code>{{ status?.addr || '127.0.0.1:8888' }}</code></span>
+        <span class="badge" :class="status?.proxyOn ? 'ok' : 'warn'">
+          {{ status?.proxyOn ? '系统代理已开' : '系统代理未开' }}
+        </span>
+        <span class="muted">→ <code>{{ status?.addr || '127.0.0.1:8888' }}</code></span>
         <span class="spacer"></span>
-        <button class="btn sm" :disabled="busy" @click="setProxy">设为系统代理</button>
-        <button class="btn sm" :disabled="busy" @click="restoreProxy">还原系统代理</button>
+        <button v-if="!status?.proxyOn" class="btn sm primary" :disabled="busy" @click="setProxy">开启系统代理</button>
+        <button v-else class="btn sm" :disabled="busy" @click="restoreProxy">关闭系统代理</button>
       </div>
       <p v-if="status?.error" class="err">{{ status?.error }}</p>
       <p class="hint">
-        ① 点「信任证书」把本地 CA 装进当前用户信任库（弹一次系统授权框）；② 点「设为系统代理」或手动设代理为
-        <code>{{ status?.addr || '127.0.0.1:8888' }}</code>；③ 启动代理后打开小程序触发请求。用完点「停止」「还原系统代理」。
+        ① 点「信任证书」把本地 CA 装进当前用户信任库（弹一次系统授权框，支持指纹或密码）；
+        ② 点「开启系统代理」（mac 需输一次密码）；③ 启动代理后打开小程序触发请求。关闭软件时会自动还原系统代理。
       </p>
     </section>
 

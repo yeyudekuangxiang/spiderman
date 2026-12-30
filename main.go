@@ -34,21 +34,22 @@ func main() {
 			ApplicationShouldTerminateAfterLastWindowClosed: true,
 		},
 	})
-	// 注入 app,供 service 在抓到 token 时发事件。
-	svc.SetApp(app)
-
-	app.Window.NewWithOptions(application.WebviewWindowOptions{
+	win := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:  "Spiderman · Token 抓取",
 		Width:  1100,
 		Height: 720,
 		Mac: application.MacWindow{
 			InvisibleTitleBarHeight: 50,
-			Backdrop:                application.MacBackdropTranslucent,
+			Backdrop:                application.MacBackdropNormal,
 			TitleBar:                application.MacTitleBarHiddenInset,
 		},
 		BackgroundColour: application.NewRGB(245, 247, 250),
 		URL:              "/",
 	})
+
+	// 注入 app 与窗口;并在应用关闭时自动还原系统代理。
+	svc.setUI(app, win)
+	app.OnShutdown(func() { svc.onShutdown() })
 
 	if err := app.Run(); err != nil {
 		log.Fatal(err)

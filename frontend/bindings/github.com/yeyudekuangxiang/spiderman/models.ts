@@ -9,5 +9,10 @@ export interface Status {
     "addr": string;
     "caTrusted": boolean;
     "caPath": string;
+
+    /**
+     * 系统代理是否已指向本工具
+     */
+    "proxyOn": boolean;
     "error"?: string;
 }

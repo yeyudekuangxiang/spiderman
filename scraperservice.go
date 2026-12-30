@@ -17,19 +17,22 @@ type Status struct {
 	Addr      string `json:"addr"`
 	CATrusted bool   `json:"caTrusted"`
 	CAPath    string `json:"caPath"`
+	ProxyOn   bool   `json:"proxyOn"` // 系统代理是否已指向本工具
 	Error     string `json:"error,omitempty"`
 }
 
 // ScraperService 把 scraper.Engine 包装成 Wails 服务,方法暴露给前端调用。
 type ScraperService struct {
-	mu     sync.Mutex
-	app    *application.App
-	rules  []scraper.Rule
-	ca     tls.Certificate
-	caPath string
-	caErr  string // 生成/加载 CA 时的错误(罕见,比如磁盘不可写)
-	addr   string
-	engine *scraper.Engine
+	mu           sync.Mutex
+	app          *application.App
+	win          *application.WebviewWindow
+	rules        []scraper.Rule
+	ca           tls.Certificate
+	caPath       string
+	caErr        string
+	addr         string
+	engine       *scraper.Engine
+	proxySetByUs bool // 本次运行是否由我们设过系统代理(用于关闭时自动还原)
 }
 
 // NewScraperService 加载规则,并加载或生成持久化 CA。
@@ -50,14 +53,35 @@ func NewScraperService() *ScraperService {
 	return s
 }
 
-// SetApp 由 main 在创建 app 后注入,用于抓到 token 时向前端发事件。
-func (s *ScraperService) SetApp(app *application.App) {
+// setUI 由 main 注入 app 与主窗口(未导出,不暴露给前端)。
+func (s *ScraperService) setUI(app *application.App, win *application.WebviewWindow) {
 	s.mu.Lock()
-	s.app = app
+	s.app, s.win = app, win
 	s.mu.Unlock()
 }
 
-// GetStatus 返回当前运行状态(含 CA 是否已被系统信任)。
+// focusUI 把主窗口带到前台,让随后弹出的系统授权框获得焦点(指纹可直接点)。
+func (s *ScraperService) focusUI() {
+	s.mu.Lock()
+	w := s.win
+	s.mu.Unlock()
+	if w != nil {
+		w.Show()
+		w.Focus()
+	}
+}
+
+// onShutdown 应用关闭时调用:若本次由我们设过系统代理,则自动还原。
+func (s *ScraperService) onShutdown() {
+	s.mu.Lock()
+	setByUs := s.proxySetByUs
+	s.mu.Unlock()
+	if setByUs {
+		_ = scraper.RestoreSystemProxy()
+	}
+}
+
+// GetStatus 返回当前运行状态(含证书信任、系统代理是否已开)。
 func (s *ScraperService) GetStatus() Status {
 	s.mu.Lock()
 	st := Status{
@@ -71,10 +95,11 @@ func (s *ScraperService) GetStatus() Status {
 	}
 	s.mu.Unlock()
 
-	// 信任检测要起子进程,放在锁外做,避免卡住其它方法。
+	// 两个检测都要起子进程,放锁外做。
 	if trusted, err := scraper.IsCATrusted(); err == nil {
 		st.CATrusted = trusted
 	}
+	st.ProxyOn = scraper.IsSystemProxyOn(st.Addr)
 	return st
 }
 
@@ -153,8 +178,7 @@ func (s *ScraperService) SetListenAddr(addr string) (Status, error) {
 	return s.GetStatus(), nil
 }
 
-// StartProxy 启动代理。CA 若还没被系统信任,代理仍可启动,但被拦截的 HTTPS 会因
-// "证书不被信任"而失败,所以界面会提示先点【信任证书】。
+// StartProxy 启动代理。
 func (s *ScraperService) StartProxy() (Status, error) {
 	s.mu.Lock()
 	if s.engine != nil && s.engine.Running() {
@@ -191,8 +215,9 @@ func (s *ScraperService) StopProxy() (Status, error) {
 	return s.GetStatus(), nil
 }
 
-// TrustCA 把自建 CA 装进系统信任库(弹系统授权框)。
+// TrustCA 把自建 CA 装进当前用户信任域(弹系统授权框)。
 func (s *ScraperService) TrustCA() (Status, error) {
+	s.focusUI()
 	s.mu.Lock()
 	path, caErr := s.caPath, s.caErr
 	s.mu.Unlock()
@@ -205,8 +230,9 @@ func (s *ScraperService) TrustCA() (Status, error) {
 	return s.GetStatus(), nil
 }
 
-// UntrustCA 从系统信任库移除自建 CA(弹系统授权框)。
+// UntrustCA 从当前用户信任域移除自建 CA(弹系统授权框)。
 func (s *ScraperService) UntrustCA() (Status, error) {
+	s.focusUI()
 	if err := scraper.UntrustCA(); err != nil {
 		return s.GetStatus(), fmt.Errorf("移除信任失败(可能取消了授权): %w", err)
 	}
@@ -215,6 +241,7 @@ func (s *ScraperService) UntrustCA() (Status, error) {
 
 // SetSystemProxy 一键把系统代理指向本工具监听地址。
 func (s *ScraperService) SetSystemProxy() (Status, error) {
+	s.focusUI()
 	s.mu.Lock()
 	addr := s.addr
 	if s.engine != nil {
@@ -224,14 +251,21 @@ func (s *ScraperService) SetSystemProxy() (Status, error) {
 	if err := scraper.SetSystemProxy(addr); err != nil {
 		return s.GetStatus(), fmt.Errorf("设置系统代理失败: %w", err)
 	}
+	s.mu.Lock()
+	s.proxySetByUs = true
+	s.mu.Unlock()
 	return s.GetStatus(), nil
 }
 
 // RestoreSystemProxy 一键关闭系统代理。
 func (s *ScraperService) RestoreSystemProxy() (Status, error) {
+	s.focusUI()
 	if err := scraper.RestoreSystemProxy(); err != nil {
 		return s.GetStatus(), fmt.Errorf("还原系统代理失败: %w", err)
 	}
+	s.mu.Lock()
+	s.proxySetByUs = false
+	s.mu.Unlock()
 	return s.GetStatus(), nil
 }
 
