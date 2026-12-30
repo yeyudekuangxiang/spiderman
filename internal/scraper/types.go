@@ -13,14 +13,17 @@ const (
 	SourceRequestForm    Source = "request.form"    // key = 请求表单字段名
 	SourceResponseJSON   Source = "response.json"   // key = 响应体 JSON 路径
 	SourceResponseHeader Source = "response.header" // key = 响应头名
+	SourceConst          Source = "const"           // 不从流量取值,key 就是值本身,原样回传
 )
 
-func (s Source) isRequestSource() bool {
-	return s == SourceRequestHeader || s == SourceRequestJSON || s == SourceRequestForm
+// needsResponse 该来源是否要等到响应阶段才能取到值。
+func (s Source) needsResponse() bool {
+	return s == SourceResponseJSON || s == SourceResponseHeader
 }
 
 // Field 一个要抓取并回传的值。Name 是回传给 webhook 时用的键名(其中名为 token
-// 的字段会作为界面展示的主值)。
+// 的字段会作为界面展示的主值)。Source 为 const 时不查流量,Key 里填的内容就是
+// 要原样回传的值。
 type Field struct {
 	Name   string `json:"name"`
 	Source Source `json:"source"`

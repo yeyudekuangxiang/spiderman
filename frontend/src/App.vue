@@ -12,7 +12,15 @@ const sourceOptions: { value: Source; label: string }[] = [
   { value: Source.SourceResponseJSON, label: '响应体 JSON' },
   { value: Source.SourceResponseHeader, label: '响应头' },
 ]
-const sourceLabel = (v: Source) => sourceOptions.find(o => o.value === v)?.label ?? v
+// 取值可以额外选「固定值」：不查流量，填什么就原样发给 webhook。
+// 条件是用来比对流量的，固定值没有意义，所以只给取值用。
+const fieldSourceOptions: { value: Source; label: string }[] = [
+  ...sourceOptions,
+  { value: Source.SourceConst, label: '固定值' },
+]
+const sourceLabel = (v: Source) => fieldSourceOptions.find(o => o.value === v)?.label ?? v
+const keyPlaceholder = (s: Source) =>
+  s === Source.SourceConst ? '原样回传的值，如 user-01' : 'X-App-Token 或 body.data.list[0].token'
 
 function emptyRule(init: Partial<Rule> = {}): Rule {
   return {
@@ -112,7 +120,7 @@ function removeCondition(i: number) {
 async function saveRule() {
   if (!editing.name || !editing.domain) { flash('名称、域名必填'); return }
   if (!editing.fields.length || editing.fields.some(f => !f.name || !f.key)) {
-    flash('每条取值都要有名称和 Key，至少一条')
+    flash('每条取值都要有名称和 Key / 固定值，至少一条')
     return
   }
   try {
@@ -128,6 +136,27 @@ function removeRule(r: Rule) {
     rules.value = (await ScraperService.DeleteRule(r.id)) ?? []
     flash('已删除')
   })
+}
+// 副本名：「原名 副本」，已被占用则依次「原名 副本 2」「原名 副本 3」…；
+// 复制的本身就是副本时先去掉旧后缀，避免叠成「原名 副本 副本」。
+function copyName(name: string) {
+  const base = name.replace(/ 副本( \d+)?$/, '')
+  const taken = new Set(rules.value.map(r => r.name))
+  let n = 1
+  let cand = `${base} 副本`
+  while (taken.has(cand)) cand = `${base} 副本 ${++n}`
+  return cand
+}
+// 复制：不弹编辑框，直接按原规则全量克隆一条新规则（ID 留空由后端生成），
+// 后端对新 ID 是追加到列表末尾，所以副本总在最下面。
+async function copyRule(r: Rule) {
+  const dup: Rule = { ...JSON.parse(JSON.stringify(r)), id: '', name: copyName(r.name) }
+  try {
+    rules.value = (await ScraperService.SaveRule(dup)) ?? []
+    flash(`已复制为「${dup.name}」`)
+  } catch (e: any) {
+    flash('复制失败：' + (e?.message ?? e))
+  }
 }
 async function toggleEnabled(r: Rule) {
   rules.value = (await ScraperService.SaveRule({ ...r, enabled: !r.enabled })) ?? []
@@ -246,6 +275,7 @@ onMounted(async () => {
             <td><span class="muted">{{ r.webhook ? '已配置' : '—' }}</span></td>
             <td class="row-ops">
               <button class="link" @click="openEdit(r)">编辑</button>
+              <button class="link" @click="copyRule(r)">复制</button>
               <button class="link danger" @click="removeRule(r)">删除</button>
             </td>
           </tr>
@@ -309,11 +339,12 @@ onMounted(async () => {
         <div v-for="(f, i) in editing.fields" :key="'f' + i" class="rowline">
           <input class="w-name" v-model="f.name" placeholder="名称 如 token" />
           <select v-model="f.source">
-            <option v-for="o in sourceOptions" :key="o.value" :value="o.value">{{ o.label }}</option>
+            <option v-for="o in fieldSourceOptions" :key="o.value" :value="o.value">{{ o.label }}</option>
           </select>
-          <input class="w-key" v-model="f.key" placeholder="X-App-Token 或 body.data.list[0].token" />
+          <input class="w-key" v-model="f.key" :placeholder="keyPlaceholder(f.source)" />
           <button class="x" :disabled="editing.fields.length <= 1" @click="removeField(i)">✕</button>
         </div>
+        <p class="muted mini">「固定值」不查流量：名称作为 webhook 的键，右边填的内容原样作为值一起回传。</p>
 
         <label class="mt">Webhook（命中后回传的地址，可空）
           <input v-model="editing.webhook" placeholder="https://checkin.../api/intake/xxxx" />

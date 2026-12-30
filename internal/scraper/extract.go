@@ -68,8 +68,11 @@ type evalCtx struct {
 }
 
 // extract 按来源和 key 取值;取不到或为空返回 ok=false。
+// 来源为 const 时不看流量,key 本身就是值,原样返回。
 func (c evalCtx) extract(src Source, key string) (string, bool) {
 	switch src {
+	case SourceConst:
+		return key, key != ""
 	case SourceRequestHeader:
 		if c.req == nil {
 			return "", false

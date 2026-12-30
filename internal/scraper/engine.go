@@ -187,12 +187,12 @@ func (e *Engine) shouldMITM(host string) bool {
 // 与响应都在手),否则在 onRequest 阶段评估(请求头与请求体都可用)。
 func ruleUsesResponse(r Rule) bool {
 	for _, c := range r.Conditions {
-		if !c.Source.isRequestSource() {
+		if c.Source.needsResponse() {
 			return true
 		}
 	}
 	for _, f := range r.Fields {
-		if !f.Source.isRequestSource() {
+		if f.Source.needsResponse() {
 			return true
 		}
 	}

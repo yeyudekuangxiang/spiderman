@@ -75,6 +75,12 @@ func TestExtract(t *testing.T) {
 	if v, ok := rc.extract(SourceResponseJSON, "d.Token"); !ok || v != "rtok" {
 		t.Errorf("响应 JSON = %q,%v", v, ok)
 	}
+	if v, ok := c.extract(SourceConst, " user-01 "); !ok || v != " user-01 " {
+		t.Errorf("固定值应原样返回,得到 %q,%v", v, ok)
+	}
+	if _, ok := c.extract(SourceConst, ""); ok {
+		t.Error("空的固定值应返回 ok=false")
+	}
 }
 
 func tokenSink(t *testing.T) (*httptest.Server, <-chan map[string]string) {
@@ -220,6 +226,44 @@ func TestEngineConditionsAndFields(t *testing.T) {
 	post("10024", "yes") // 条件满足 -> 命中,带 token 与 mallId
 	v := waitWebhook(t, ch)
 	if v["_token"] != "yes" || v["token"] != "yes" || v["mallId"] != "10024" {
+		t.Fatalf("回传值不对: %v", v)
+	}
+}
+
+// 固定值:不查流量,填的 key/value 原样跟着抓到的值一起回传。
+func TestEngineConstField(t *testing.T) {
+	sink, ch := tokenSink(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(upstream.Close)
+	upHost := strings.TrimPrefix(upstream.URL, "http://")
+
+	e := New(Options{
+		Addr: "127.0.0.1:0",
+		Rules: []Rule{{
+			ID: "k", Name: "const", Domain: hostOnly(upHost),
+			Fields: []Field{
+				{Name: "token", Source: SourceRequestHeader, Key: "X-App-Token"},
+				{Name: "accountId", Source: SourceConst, Key: "user-01"},
+			},
+			Webhook: sink.URL, Enabled: true,
+		}},
+	})
+	startOnRandomPort(t, e)
+	t.Cleanup(func() { _ = e.Stop() })
+	cl := proxyClient(t, e.Addr(), nil)
+
+	req, _ := http.NewRequest("GET", upstream.URL+"/daySign", nil)
+	req.Header.Set("X-App-Token", "tok-1")
+	resp, err := cl.Do(req)
+	if err != nil {
+		t.Fatalf("请求失败: %v", err)
+	}
+	resp.Body.Close()
+
+	v := waitWebhook(t, ch)
+	if v["_token"] != "tok-1" || v["token"] != "tok-1" || v["accountId"] != "user-01" {
 		t.Fatalf("回传值不对: %v", v)
 	}
 }

@@ -40,7 +40,8 @@ export interface Condition {
 
 /**
  * Field 一个要抓取并回传的值。Name 是回传给 webhook 时用的键名(其中名为 token
- * 的字段会作为界面展示的主值)。
+ * 的字段会作为界面展示的主值)。Source 为 const 时不查流量,Key 里填的内容就是
+ * 要原样回传的值。
  */
 export interface Field {
     "name": string;
@@ -122,4 +123,9 @@ export enum Source {
      * key = 响应头名
      */
     SourceResponseHeader = "response.header",
+
+    /**
+     * 不从流量取值,key 就是值本身,原样回传
+     */
+    SourceConst = "const",
 };
