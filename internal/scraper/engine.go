@@ -68,11 +68,18 @@ func New(opts Options) *Engine {
 	}
 }
 
-// SetRules 原子替换规则并清空去重缓存。
+// SetRules 原子替换规则。去重记录按规则 ID 保留(仅丢弃已删除规则的),
+// 这样编辑某条规则不会导致其它规则重新触发、也不会把相同的值重复回传。
 func (e *Engine) SetRules(rules []Rule) {
 	e.mu.Lock()
+	keep := make(map[string]string, len(rules))
+	for _, r := range rules {
+		if v, ok := e.lastSent[r.ID]; ok {
+			keep[r.ID] = v
+		}
+	}
 	e.rules = rules
-	e.lastSent = map[string]string{}
+	e.lastSent = keep
 	e.mu.Unlock()
 }
 
