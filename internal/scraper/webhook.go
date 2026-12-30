@@ -9,14 +9,14 @@ import (
 	"time"
 )
 
-// webhookPayload 回传给签到服务的内容。签到服务用"带密钥的地址"本身识别账户,
-// 所以这里只带 token 和少量上下文。
+// webhookPayload 回传给签到服务的内容。values 含所有抓到的值(字段 + 参与判断的
+// 条件值);token 是其中名为 token 的主值,单列一份方便接收端直接用。
 type webhookPayload struct {
-	Token      string    `json:"token"`
-	Rule       string    `json:"rule"`
-	Source     Source    `json:"source"`
-	URL        string    `json:"url"`
-	CapturedAt time.Time `json:"capturedAt"`
+	Rule       string            `json:"rule"`
+	URL        string            `json:"url"`
+	CapturedAt time.Time         `json:"capturedAt"`
+	Token      string            `json:"token,omitempty"`
+	Values     map[string]string `json:"values"`
 }
 
 // sendWebhook 向 url POST 一个带 token 的 JSON。非 2xx 视为失败。

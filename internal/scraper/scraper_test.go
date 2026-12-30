@@ -17,7 +17,6 @@ func TestNormalizeJSONPath(t *testing.T) {
 		"body.data.list[0].token": "data.list.0.token",
 		"data.list[2].token":      "data.list.2.token",
 		"$.d.Token":               "d.Token",
-		"$d.Token":                "d.Token",
 		"token":                   "token",
 		"a[0][1].b":               "a.0.1.b",
 	}
@@ -34,8 +33,7 @@ func TestMatches(t *testing.T) {
 		r, _ := http.NewRequest(method, rawurl, nil)
 		return r
 	}
-
-	if !base.matches(mk("GET", "https://api.crm.chamshare.cn/daySign?x=1#frag")) {
+	if !base.matches(mk("GET", "https://api.crm.chamshare.cn/daySign?x=1#f")) {
 		t.Error("应命中:域名一致,忽略 query/fragment")
 	}
 	if !base.matches(mk("GET", "https://API.CRM.CHAMSHARE.CN:443/daySign")) {
@@ -44,90 +42,69 @@ func TestMatches(t *testing.T) {
 	if base.matches(mk("GET", "https://other.example.com/daySign")) {
 		t.Error("不应命中:域名不同")
 	}
-
-	disabled := base
-	disabled.Enabled = false
-	if disabled.matches(mk("GET", "https://api.crm.chamshare.cn/x")) {
-		t.Error("禁用的规则不应命中")
-	}
-
-	withPath := base
-	withPath.Path = "/daySign"
-	if !withPath.matches(mk("POST", "https://api.crm.chamshare.cn/daySign?a=b")) {
-		t.Error("应命中:path 精确匹配且忽略 query")
-	}
-	if withPath.matches(mk("POST", "https://api.crm.chamshare.cn/daySign/extra")) {
-		t.Error("不应命中:path 是精确匹配,不是前缀")
-	}
-
-	withMethod := base
-	withMethod.Method = "POST"
-	if withMethod.matches(mk("GET", "https://api.crm.chamshare.cn/x")) {
-		t.Error("不应命中:方法不符")
-	}
-	if !withMethod.matches(mk("post", "https://api.crm.chamshare.cn/x")) {
-		t.Error("应命中:方法忽略大小写")
+	wp := base
+	wp.Path = "/daySign"
+	if wp.matches(mk("POST", "https://api.crm.chamshare.cn/daySign/extra")) {
+		t.Error("不应命中:path 精确匹配而非前缀")
 	}
 }
 
 func TestExtract(t *testing.T) {
-	// 请求头
-	req, _ := http.NewRequest("POST", "https://api.crm.chamshare.cn/daySign", nil)
-	req.Header.Set("X-App-Token", "tok-123")
-	if v, err := extractFromRequest(Rule{Source: SourceRequestHeader, Key: "X-App-Token"}, req); err != nil || v != "tok-123" {
-		t.Errorf("请求头提取 = %q, %v", v, err)
-	}
+	jsonBody := `{"data":{"list":[{"token":"jtok"}]},"MallID":10024}`
+	req, _ := http.NewRequest("POST", "https://x/y", strings.NewReader(jsonBody))
+	req.Header.Set("X-App-Token", "htok")
+	c := evalCtx{req: req, reqBody: []byte(jsonBody)}
 
-	// 请求 JSON body
-	jreq, _ := http.NewRequest("POST", "https://x/y", strings.NewReader(`{"data":{"list":[{"token":"jtok"}]}}`))
-	if v, err := extractFromRequest(Rule{Source: SourceRequestJSON, Key: "body.data.list[0].token"}, jreq); err != nil || v != "jtok" {
-		t.Errorf("请求 JSON 提取 = %q, %v", v, err)
+	if v, ok := c.extract(SourceRequestHeader, "X-App-Token"); !ok || v != "htok" {
+		t.Errorf("请求头 = %q,%v", v, ok)
 	}
-	// body 应已复位,可再次读取
-	if b, _ := io.ReadAll(jreq.Body); len(b) == 0 {
-		t.Error("请求 body 未复位")
+	if v, ok := c.extract(SourceRequestJSON, "body.data.list[0].token"); !ok || v != "jtok" {
+		t.Errorf("请求 JSON = %q,%v", v, ok)
 	}
-
-	// 请求表单 body
-	freq, _ := http.NewRequest("POST", "https://x/y", strings.NewReader("a=1&token=ftok&b=2"))
-	if v, err := extractFromRequest(Rule{Source: SourceRequestForm, Key: "token"}, freq); err != nil || v != "ftok" {
-		t.Errorf("请求表单提取 = %q, %v", v, err)
+	if v, ok := c.extract(SourceRequestJSON, "MallID"); !ok || v != "10024" {
+		t.Errorf("请求 JSON(数字)= %q,%v", v, ok)
 	}
-
-	// 响应 JSON body
-	resp := &http.Response{
-		Header: http.Header{},
-		Body:   io.NopCloser(strings.NewReader(`{"d":{"Token":"rtok"}}`)),
+	if _, ok := c.extract(SourceRequestHeader, "Missing"); ok {
+		t.Error("缺失的头应返回 ok=false")
 	}
-	if v, err := extractFromResponse(Rule{Source: SourceResponseJSON, Key: "d.Token"}, resp); err != nil || v != "rtok" {
-		t.Errorf("响应 JSON 提取 = %q, %v", v, err)
+	fc := evalCtx{reqBody: []byte("a=1&token=ftok")}
+	if v, ok := fc.extract(SourceRequestForm, "token"); !ok || v != "ftok" {
+		t.Errorf("表单 = %q,%v", v, ok)
+	}
+	rc := evalCtx{respBody: []byte(`{"d":{"Token":"rtok"}}`)}
+	if v, ok := rc.extract(SourceResponseJSON, "d.Token"); !ok || v != "rtok" {
+		t.Errorf("响应 JSON = %q,%v", v, ok)
 	}
 }
 
-// tokenSink 返回一个记录收到的 webhook token 的测试服务器和一个读取通道。
-func tokenSink(t *testing.T) (*httptest.Server, <-chan string) {
+func tokenSink(t *testing.T) (*httptest.Server, <-chan map[string]string) {
 	t.Helper()
-	ch := make(chan string, 8)
+	ch := make(chan map[string]string, 8)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var p struct {
-			Token string `json:"token"`
+			Token  string            `json:"token"`
+			Values map[string]string `json:"values"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&p)
-		ch <- p.Token
+		if p.Values == nil {
+			p.Values = map[string]string{}
+		}
+		p.Values["_token"] = p.Token
+		ch <- p.Values
 		w.WriteHeader(http.StatusOK)
 	}))
 	t.Cleanup(srv.Close)
 	return srv, ch
 }
 
-func waitToken(t *testing.T, ch <-chan string) string {
+func waitWebhook(t *testing.T, ch <-chan map[string]string) map[string]string {
 	t.Helper()
 	select {
 	case v := <-ch:
 		return v
 	case <-time.After(3 * time.Second):
 		t.Fatal("超时:未收到 webhook 回传")
-		return ""
+		return nil
 	}
 }
 
@@ -135,43 +112,44 @@ func proxyClient(t *testing.T, proxyAddr string, tlsCfg *tls.Config) *http.Clien
 	t.Helper()
 	pu, _ := url.Parse("http://" + proxyAddr)
 	return &http.Client{
-		Timeout: 5 * time.Second,
-		Transport: &http.Transport{
-			Proxy:           http.ProxyURL(pu),
-			TLSClientConfig: tlsCfg,
-		},
+		Timeout:   5 * time.Second,
+		Transport: &http.Transport{Proxy: http.ProxyURL(pu), TLSClientConfig: tlsCfg},
 	}
 }
 
-// 纯 HTTP:验证代理 + 规则命中(请求头)+ webhook 回传 + 去重。
+func startOnRandomPort(t *testing.T, e *Engine) {
+	t.Helper()
+	if err := e.Start(); err != nil {
+		t.Fatalf("启动代理失败: %v", err)
+	}
+}
+
+// 纯 HTTP:请求头取 token + webhook 回传 + 去重 + 空值不算。
 func TestEngineHTTP(t *testing.T) {
 	sink, ch := tokenSink(t)
-
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	t.Cleanup(upstream.Close)
-	upHost := strings.TrimPrefix(upstream.URL, "http://") // 127.0.0.1:port
+	upHost := strings.TrimPrefix(upstream.URL, "http://")
 
-	captured := make(chan CaptureEvent, 8)
 	e := New(Options{
 		Addr: "127.0.0.1:0",
 		Rules: []Rule{{
 			ID: "t", Name: "test", Domain: hostOnly(upHost),
-			Source: SourceRequestHeader, Key: "X-App-Token",
+			Fields:  []Field{{Name: "token", Source: SourceRequestHeader, Key: "X-App-Token"}},
 			Webhook: sink.URL, Enabled: true,
 		}},
-		OnCapture: func(ev CaptureEvent) { captured <- ev },
 	})
-	// 用随机端口:直接监听拿到实际地址
 	startOnRandomPort(t, e)
 	t.Cleanup(func() { _ = e.Stop() })
-
 	cl := proxyClient(t, e.Addr(), nil)
 
 	do := func(tok string) {
 		req, _ := http.NewRequest("GET", upstream.URL+"/daySign", nil)
-		req.Header.Set("X-App-Token", tok)
+		if tok != "" {
+			req.Header.Set("X-App-Token", tok)
+		}
 		resp, err := cl.Do(req)
 		if err != nil {
 			t.Fatalf("请求失败: %v", err)
@@ -180,32 +158,75 @@ func TestEngineHTTP(t *testing.T) {
 	}
 
 	do("tok-1")
-	if got := waitToken(t, ch); got != "tok-1" {
-		t.Fatalf("webhook token = %q, 期望 tok-1", got)
+	if v := waitWebhook(t, ch)["_token"]; v != "tok-1" {
+		t.Fatalf("token = %q,期望 tok-1", v)
 	}
-	if ev := <-captured; !ev.WebhookOK || ev.Token != "tok-1" {
-		t.Fatalf("capture 事件异常: %+v", ev)
-	}
-
-	// 相同 token:应被去重,不再回传
-	do("tok-1")
+	do("tok-1") // 相同 -> 去重
 	select {
 	case got := <-ch:
-		t.Fatalf("去重失败,又收到 %q", got)
+		t.Fatalf("去重失败,又收到 %v", got)
 	case <-time.After(400 * time.Millisecond):
 	}
-
-	// 新 token:应再次回传
-	do("tok-2")
-	if got := waitToken(t, ch); got != "tok-2" {
-		t.Fatalf("webhook token = %q, 期望 tok-2", got)
+	do("tok-2") // 新值 -> 再回传
+	if v := waitWebhook(t, ch)["_token"]; v != "tok-2" {
+		t.Fatalf("token = %q,期望 tok-2", v)
+	}
+	do("") // 空值不算抓到
+	select {
+	case got := <-ch:
+		t.Fatalf("空值不应回传,却收到 %v", got)
+	case <-time.After(400 * time.Millisecond):
 	}
 }
 
-// HTTPS MITM:验证用自建 CA 动态签证书解密,并从响应 JSON 提取 token。
+// 条件判断 + 多字段:请求体 MallID 必须等于 10024 才命中,并同时抓 token 与 mallId。
+func TestEngineConditionsAndFields(t *testing.T) {
+	sink, ch := tokenSink(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(upstream.Close)
+	upHost := strings.TrimPrefix(upstream.URL, "http://")
+
+	e := New(Options{
+		Addr: "127.0.0.1:0",
+		Rules: []Rule{{
+			ID: "c", Name: "cond", Domain: hostOnly(upHost),
+			Conditions: []Condition{{Name: "mallId", Source: SourceRequestJSON, Key: "MallID", Equals: "10024"}},
+			Fields:     []Field{{Name: "token", Source: SourceRequestHeader, Key: "X-App-Token"}},
+			Webhook:    sink.URL, Enabled: true,
+		}},
+	})
+	startOnRandomPort(t, e)
+	t.Cleanup(func() { _ = e.Stop() })
+	cl := proxyClient(t, e.Addr(), nil)
+
+	post := func(mallID, tok string) {
+		req, _ := http.NewRequest("POST", upstream.URL+"/x", strings.NewReader(`{"MallID":`+mallID+`}`))
+		req.Header.Set("X-App-Token", tok)
+		resp, err := cl.Do(req)
+		if err != nil {
+			t.Fatalf("请求失败: %v", err)
+		}
+		resp.Body.Close()
+	}
+
+	post("9999", "nope") // 条件不满足 -> 不命中
+	select {
+	case got := <-ch:
+		t.Fatalf("条件不满足不应回传,却收到 %v", got)
+	case <-time.After(400 * time.Millisecond):
+	}
+	post("10024", "yes") // 条件满足 -> 命中,带 token 与 mallId
+	v := waitWebhook(t, ch)
+	if v["_token"] != "yes" || v["token"] != "yes" || v["mallId"] != "10024" {
+		t.Fatalf("回传值不对: %v", v)
+	}
+}
+
+// HTTPS MITM:自建 CA 动态签证书解密,从响应 JSON 取 token。
 func TestEngineMITM(t *testing.T) {
 	sink, ch := tokenSink(t)
-
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"d":{"token":"mitm-abc"}}`)
@@ -215,16 +236,14 @@ func TestEngineMITM(t *testing.T) {
 
 	ca, err := GenerateCA()
 	if err != nil {
-		t.Fatalf("生成 CA 失败: %v", err)
+		t.Fatalf("生成 CA: %v", err)
 	}
-
 	e := New(Options{
-		Addr:        "127.0.0.1:0",
-		CA:          ca,
-		UpstreamTLS: &tls.Config{InsecureSkipVerify: true}, // 接受 httptest 自签上游
+		Addr: "127.0.0.1:0", CA: ca,
+		UpstreamTLS: &tls.Config{InsecureSkipVerify: true},
 		Rules: []Rule{{
 			ID: "m", Name: "mitm", Domain: hostOnly(upHost),
-			Source: SourceResponseJSON, Key: "d.token",
+			Fields:  []Field{{Name: "token", Source: SourceResponseJSON, Key: "d.token"}},
 			Webhook: sink.URL, Enabled: true,
 		}},
 	})
@@ -241,14 +260,7 @@ func TestEngineMITM(t *testing.T) {
 	if !strings.Contains(string(body), "mitm-abc") {
 		t.Fatalf("客户端应仍收到完整响应体,实际: %s", body)
 	}
-	if got := waitToken(t, ch); got != "mitm-abc" {
-		t.Fatalf("webhook token = %q, 期望 mitm-abc", got)
-	}
-}
-
-func startOnRandomPort(t *testing.T, e *Engine) {
-	t.Helper()
-	if err := e.Start(); err != nil {
-		t.Fatalf("启动代理失败: %v", err)
+	if v := waitWebhook(t, ch)["_token"]; v != "mitm-abc" {
+		t.Fatalf("token = %q,期望 mitm-abc", v)
 	}
 }

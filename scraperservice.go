@@ -128,6 +128,18 @@ func (s *ScraperService) rulesCopyLocked() []scraper.Rule {
 
 // SaveRule 新增或(按 ID)更新一条规则,落盘并同步给运行中的引擎。返回最新列表。
 func (s *ScraperService) SaveRule(r scraper.Rule) ([]scraper.Rule, error) {
+	r.Migrate()
+	if r.Name == "" || r.Domain == "" {
+		return nil, fmt.Errorf("名称和域名必填")
+	}
+	if len(r.Fields) == 0 {
+		return nil, fmt.Errorf("至少需要一个取值字段")
+	}
+	for _, f := range r.Fields {
+		if f.Name == "" || f.Key == "" {
+			return nil, fmt.Errorf("取值字段的名称和 Key 不能为空")
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if r.ID == "" {
@@ -336,7 +348,8 @@ func (s *ScraperService) ImportRules() (ImportResult, error) {
 	s.mu.Lock()
 	n := 0
 	for _, r := range imported {
-		if r.Domain == "" || r.Key == "" { // 跳过明显无效的条目
+		r.Migrate()
+		if r.Domain == "" || len(r.Fields) == 0 { // 跳过明显无效的条目
 			continue
 		}
 		if r.ID == "" {

@@ -3,9 +3,11 @@ package scraper
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -171,47 +173,101 @@ func (e *Engine) shouldMITM(host string) bool {
 	return false
 }
 
+// ruleUsesResponse 规则是否涉及响应来源。涉及则在 onResponse 阶段评估(那时请求
+// 与响应都在手),否则在 onRequest 阶段评估(请求头与请求体都可用)。
+func ruleUsesResponse(r Rule) bool {
+	for _, c := range r.Conditions {
+		if !c.Source.isRequestSource() {
+			return true
+		}
+	}
+	for _, f := range r.Fields {
+		if !f.Source.isRequestSource() {
+			return true
+		}
+	}
+	return false
+}
+
 func (e *Engine) onRequest(req *http.Request) {
-	for _, r := range e.Rules() {
-		if !r.Source.isRequestSource() || !r.matches(req) {
+	rules := e.Rules()
+	var body []byte
+	read := false
+	for _, r := range rules {
+		if ruleUsesResponse(r) || !r.matches(req) {
 			continue
 		}
-		if val, err := extractFromRequest(r, req); err != nil {
-			e.log.Debug("请求未取到值", "rule", r.Name, "err", err)
-		} else {
-			e.handleToken(r, req, val, func() string { return dumpRequest(req) })
+		if !read {
+			body, _ = readAndReset(&req.Body)
+			read = true
 		}
+		e.evaluate(r, evalCtx{req: req, reqBody: body}, func() string { return dumpRequest(req) })
 	}
 }
 
 func (e *Engine) onResponse(resp *http.Response) {
 	req := resp.Request
-	for _, r := range e.Rules() {
-		if r.Source.isRequestSource() || !r.matches(req) {
+	rules := e.Rules()
+	var respBody []byte
+	read := false
+	for _, r := range rules {
+		if !ruleUsesResponse(r) || !r.matches(req) {
 			continue
 		}
-		if val, err := extractFromResponse(r, resp); err != nil {
-			e.log.Debug("响应未取到值", "rule", r.Name, "err", err)
-		} else {
-			e.handleToken(r, req, val, func() string {
-				return dumpRequest(req) + "\n\n----- 响应 -----\n" + dumpResponse(resp)
-			})
+		if !read {
+			respBody, _ = readAndReset(&resp.Body)
+			read = true
 		}
+		reqBody, _ := readAndReset(&req.Body) // 通常已被上游消费,尽力而为
+		e.evaluate(r, evalCtx{req: req, reqBody: reqBody, resp: resp, respBody: respBody}, func() string {
+			return dumpRequest(req) + "\n\n----- 响应 -----\n" + dumpResponse(resp)
+		})
 	}
 }
 
-// handleToken 去重(同一规则同一值只处理一次),然后异步回传 webhook、通知前端,
-// 避免阻塞被拦截的那条请求。
-func (e *Engine) handleToken(r Rule, req *http.Request, token string, detail func() string) {
-	if token == "" { // 空值不算抓到
+// evaluate 判断条件 -> 取所有字段 -> 去重 -> 异步回传/通知。
+// 条件任一不满足、或任一字段取不到(空值不算抓到)则跳过。
+func (e *Engine) evaluate(r Rule, ctx evalCtx, detail func() string) {
+	values := make(map[string]string, len(r.Conditions)+len(r.Fields))
+
+	for _, c := range r.Conditions {
+		v, ok := ctx.extract(c.Source, c.Key)
+		if !ok || v != c.Equals {
+			return // 条件不满足,不命中
+		}
+		name := c.Name
+		if name == "" {
+			name = c.Key
+		}
+		values[name] = v
+	}
+
+	if len(r.Fields) == 0 {
 		return
 	}
+	primary := ""
+	for _, f := range r.Fields {
+		v, ok := ctx.extract(f.Source, f.Key)
+		if !ok || v == "" { // 空值不算抓到
+			return
+		}
+		values[f.Name] = v
+		if strings.EqualFold(f.Name, "token") {
+			primary = v
+		}
+	}
+	if primary == "" {
+		primary = values[r.Fields[0].Name]
+	}
+
+	// 去重:所有值的组合变了才算新的一次。
+	sig, _ := json.Marshal(values)
 	e.mu.Lock()
-	if e.lastSent[r.ID] == token { // 相同 token 只处理一次,有新值才再处理
+	if e.lastSent[r.ID] == string(sig) {
 		e.mu.Unlock()
 		return
 	}
-	e.lastSent[r.ID] = token
+	e.lastSent[r.ID] = string(sig)
 	e.mu.Unlock()
 
 	d := ""
@@ -222,11 +278,10 @@ func (e *Engine) handleToken(r Rule, req *http.Request, token string, detail fun
 		RuleID:     r.ID,
 		RuleName:   r.Name,
 		Domain:     r.Domain,
-		Source:     r.Source,
-		Key:        r.Key,
-		Token:      token,
-		URL:        req.URL.String(),
-		Method:     req.Method,
+		Token:      primary,
+		Values:     values,
+		URL:        ctx.req.URL.String(),
+		Method:     ctx.req.Method,
 		Detail:     d,
 		CapturedAt: time.Now(),
 		Webhook:    r.Webhook,
@@ -240,7 +295,8 @@ func (e *Engine) dispatch(r Rule, ev CaptureEvent) {
 	if r.Webhook != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		err := sendWebhook(ctx, e.webhookCl, r.Webhook, webhookPayload{
-			Token: ev.Token, Rule: r.Name, Source: r.Source, URL: ev.URL, CapturedAt: ev.CapturedAt,
+			Rule: r.Name, URL: ev.URL, CapturedAt: ev.CapturedAt,
+			Token: ev.Token, Values: ev.Values,
 		})
 		cancel()
 		if err != nil {
@@ -251,7 +307,7 @@ func (e *Engine) dispatch(r Rule, ev CaptureEvent) {
 			e.log.Info("webhook 回传成功", "rule", r.Name)
 		}
 	}
-	e.log.Info("抓到 token", "rule", r.Name, "source", r.Source)
+	e.log.Info("抓到值", "rule", r.Name, "fields", len(ev.Values))
 	if e.onCapture != nil {
 		e.onCapture(ev)
 	}

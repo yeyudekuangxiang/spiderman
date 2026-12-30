@@ -33,6 +33,9 @@ func LoadRules() ([]Rule, error) {
 	if err := json.Unmarshal(b, &rules); err != nil {
 		return nil, fmt.Errorf("解析规则文件失败: %w", err)
 	}
+	for i := range rules {
+		rules[i].Migrate() // 升级早期单值格式
+	}
 	return rules, nil
 }
 
@@ -63,8 +66,7 @@ func DefaultRules() []Rule {
 		ID:      "changtai",
 		Name:    "长泰",
 		Domain:  "api.crm.chamshare.cn",
-		Source:  SourceRequestHeader,
-		Key:     "X-App-Token",
+		Fields:  []Field{{Name: "token", Source: SourceRequestHeader, Key: "X-App-Token"}},
 		Enabled: true,
 	}}
 }

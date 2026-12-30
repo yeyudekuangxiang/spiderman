@@ -7,5 +7,7 @@ export {
 
 export type {
     CaptureEvent,
+    Condition,
+    Field,
     Rule
 } from "./models.js";

@@ -1,10 +1,10 @@
-// Package scraper 实现"按规则从代理流量里抓取 token 并回传 webhook"的核心逻辑。
+// Package scraper 实现"按规则从代理流量里抓取值并回传 webhook"的核心逻辑。
 // 不依赖 Wails,可独立编译与测试;桌面端通过一个薄服务层包装它。
 package scraper
 
 import "time"
 
-// Source 指定从流量的哪个位置取 token。
+// Source 指定从流量的哪个位置取值。
 type Source string
 
 const (
@@ -15,37 +15,68 @@ const (
 	SourceResponseHeader Source = "response.header" // key = 响应头名
 )
 
-// isRequestSource 该来源是否从请求取值(否则从响应取值)。
 func (s Source) isRequestSource() bool {
 	return s == SourceRequestHeader || s == SourceRequestJSON || s == SourceRequestForm
 }
 
-// Rule 一条抓取规则,通常对应签到服务里的一个账户。
-type Rule struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Domain  string `json:"domain"`            // 必填,精确匹配 host(忽略端口、大小写)
-	Path    string `json:"path,omitempty"`    // 可选,精确匹配 URL path(忽略 query 与 fragment);空=只匹配域名
-	Method  string `json:"method,omitempty"`  // 可选,如 GET/POST;空=任意方法
-	Source  Source `json:"source"`            // 取值位置
-	Key     string `json:"key"`               // 请求头/响应头名、JSON 路径或表单字段名
-	Webhook string `json:"webhook,omitempty"` // 命中后回传的地址;空=只在界面提示,不回传
-	Enabled bool   `json:"enabled"`
+// Field 一个要抓取并回传的值。Name 是回传给 webhook 时用的键名(其中名为 token
+// 的字段会作为界面展示的主值)。
+type Field struct {
+	Name   string `json:"name"`
+	Source Source `json:"source"`
+	Key    string `json:"key"`
 }
 
-// CaptureEvent 抓到一个 token 时产生的事件,推送给前端展示。
+// Condition 命中判断:在 Source/Key 处取出的值必须等于 Equals,规则才算命中。
+// 用于区分"同一套后端、不同小程序"的流量。Name 可选,填了则该值也会回传。
+type Condition struct {
+	Name   string `json:"name,omitempty"`
+	Source Source `json:"source"`
+	Key    string `json:"key"`
+	Equals string `json:"equals"`
+}
+
+// Rule 一条抓取规则,通常对应签到服务里的一个账户。
+type Rule struct {
+	ID         string      `json:"id"`
+	Name       string      `json:"name"`
+	Domain     string      `json:"domain"`           // 必填,精确匹配 host(忽略端口、大小写)
+	Path       string      `json:"path,omitempty"`   // 可选,精确匹配 URL path(忽略 query/fragment);空=只匹配域名
+	Method     string      `json:"method,omitempty"` // 可选,如 GET/POST;空=任意
+	Conditions []Condition `json:"conditions,omitempty"`
+	Fields     []Field     `json:"fields"`            // 至少一条;全部非空且组合有变化才回传
+	Webhook    string      `json:"webhook,omitempty"` // 命中后回传地址;空=只在界面提示
+	Enabled    bool        `json:"enabled"`
+
+	// 以下为早期单值格式字段,仅用于从旧 rules.json 迁移,迁移后清空。
+	Source Source `json:"source,omitempty"`
+	Key    string `json:"key,omitempty"`
+}
+
+// Migrate 把早期的单值格式(Source/Key)升级为 Fields(一条名为 token 的字段)。
+func (r *Rule) Migrate() {
+	if len(r.Fields) == 0 && r.Key != "" {
+		src := r.Source
+		if src == "" {
+			src = SourceRequestHeader
+		}
+		r.Fields = []Field{{Name: "token", Source: src, Key: r.Key}}
+	}
+	r.Source, r.Key = "", ""
+}
+
+// CaptureEvent 抓到一次(一组值)时产生的事件,推送给前端展示。
 type CaptureEvent struct {
-	RuleID     string    `json:"ruleId"`
-	RuleName   string    `json:"ruleName"`
-	Domain     string    `json:"domain"`
-	Source     Source    `json:"source"`
-	Key        string    `json:"key"`
-	Token      string    `json:"token"`
-	URL        string    `json:"url"`
-	Method     string    `json:"method"`
-	Detail     string    `json:"detail"` // 命中请求(及响应)的全文,供界面查看
-	CapturedAt time.Time `json:"capturedAt"`
-	Webhook    string    `json:"webhook,omitempty"`
-	WebhookOK  bool      `json:"webhookOk"`
-	WebhookErr string    `json:"webhookErr,omitempty"`
+	RuleID     string            `json:"ruleId"`
+	RuleName   string            `json:"ruleName"`
+	Domain     string            `json:"domain"`
+	Token      string            `json:"token"`  // 主值(名为 token 的字段,或第一个字段)
+	Values     map[string]string `json:"values"` // 所有抓到的值(含参与判断的条件值)
+	URL        string            `json:"url"`
+	Method     string            `json:"method"`
+	Detail     string            `json:"detail"`
+	CapturedAt time.Time         `json:"capturedAt"`
+	Webhook    string            `json:"webhook,omitempty"`
+	WebhookOK  bool              `json:"webhookOk"`
+	WebhookErr string            `json:"webhookErr,omitempty"`
 }

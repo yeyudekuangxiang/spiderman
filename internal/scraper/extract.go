@@ -2,7 +2,6 @@ package scraper
 
 import (
 	"bytes"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -40,66 +39,55 @@ func readAndReset(rc *io.ReadCloser) ([]byte, error) {
 	return b, err
 }
 
-// extractFromRequest 按规则从请求取值;需要 body 时会读取并复位 req.Body。
-func extractFromRequest(rl Rule, req *http.Request) (string, error) {
-	switch rl.Source {
-	case SourceRequestHeader:
-		if v := req.Header.Get(rl.Key); v != "" {
-			return v, nil
-		}
-		return "", fmt.Errorf("请求头 %q 为空", rl.Key)
-	case SourceRequestJSON:
-		b, err := readAndReset(&req.Body)
-		if err != nil {
-			return "", err
-		}
-		return fromJSON(b, rl.Key)
-	case SourceRequestForm:
-		b, err := readAndReset(&req.Body)
-		if err != nil {
-			return "", err
-		}
-		return fromForm(b, rl.Key)
-	default:
-		return "", fmt.Errorf("来源 %q 不是请求类", rl.Source)
+func jsonVal(body []byte, key string) (string, bool) {
+	if len(body) == 0 {
+		return "", false
 	}
-}
-
-// extractFromResponse 按规则从响应取值;需要 body 时会读取并复位 resp.Body。
-func extractFromResponse(rl Rule, resp *http.Response) (string, error) {
-	switch rl.Source {
-	case SourceResponseHeader:
-		if v := resp.Header.Get(rl.Key); v != "" {
-			return v, nil
-		}
-		return "", fmt.Errorf("响应头 %q 为空", rl.Key)
-	case SourceResponseJSON:
-		b, err := readAndReset(&resp.Body)
-		if err != nil {
-			return "", err
-		}
-		return fromJSON(b, rl.Key)
-	default:
-		return "", fmt.Errorf("来源 %q 不是响应类", rl.Source)
-	}
-}
-
-func fromJSON(body []byte, key string) (string, error) {
-	path := normalizeJSONPath(key)
-	res := gjson.GetBytes(body, path)
+	res := gjson.GetBytes(body, normalizeJSONPath(key))
 	if !res.Exists() {
-		return "", fmt.Errorf("JSON 路径 %q 未取到值", path)
+		return "", false
 	}
-	return res.String(), nil
+	return res.String(), true
 }
 
-func fromForm(body []byte, key string) (string, error) {
+func formVal(body []byte, key string) (string, bool) {
 	vals, err := url.ParseQuery(string(body))
 	if err != nil {
-		return "", fmt.Errorf("解析表单失败: %w", err)
+		return "", false
 	}
-	if v := vals.Get(key); v != "" {
-		return v, nil
+	v := vals.Get(key)
+	return v, v != ""
+}
+
+// evalCtx 承载一次命中判断/取值所需的请求、响应及其已读出的体。
+type evalCtx struct {
+	req      *http.Request
+	reqBody  []byte
+	resp     *http.Response
+	respBody []byte
+}
+
+// extract 按来源和 key 取值;取不到或为空返回 ok=false。
+func (c evalCtx) extract(src Source, key string) (string, bool) {
+	switch src {
+	case SourceRequestHeader:
+		if c.req == nil {
+			return "", false
+		}
+		v := c.req.Header.Get(key)
+		return v, v != ""
+	case SourceRequestJSON:
+		return jsonVal(c.reqBody, key)
+	case SourceRequestForm:
+		return formVal(c.reqBody, key)
+	case SourceResponseJSON:
+		return jsonVal(c.respBody, key)
+	case SourceResponseHeader:
+		if c.resp == nil {
+			return "", false
+		}
+		v := c.resp.Header.Get(key)
+		return v, v != ""
 	}
-	return "", fmt.Errorf("表单字段 %q 为空", key)
+	return "", false
 }
