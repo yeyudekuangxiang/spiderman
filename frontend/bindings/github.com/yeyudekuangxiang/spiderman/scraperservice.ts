@@ -26,6 +26,13 @@ export function DeleteRule(id: string): $CancellablePromise<scraper$0.Rule[] | n
 }
 
 /**
+ * ExportRules 弹出保存对话框,把当前规则写成 JSON。返回所选路径(取消时为空)。
+ */
+export function ExportRules(): $CancellablePromise<string> {
+    return $Call.ByID(1402048444);
+}
+
+/**
  * GetRules 返回全部规则。
  */
 export function GetRules(): $CancellablePromise<scraper$0.Rule[] | null> {
@@ -37,6 +44,13 @@ export function GetRules(): $CancellablePromise<scraper$0.Rule[] | null> {
  */
 export function GetStatus(): $CancellablePromise<$models.Status> {
     return $Call.ByID(2364969823);
+}
+
+/**
+ * ImportRules 弹出打开对话框,读入规则 JSON 并按 ID 合并(存在则覆盖,否则新增)。
+ */
+export function ImportRules(): $CancellablePromise<$models.ImportResult> {
+    return $Call.ByID(2750581141);
 }
 
 /**

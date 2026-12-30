@@ -4,7 +4,10 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"os"
+	"strings"
 	"sync"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -19,6 +22,13 @@ type Status struct {
 	CAPath    string `json:"caPath"`
 	ProxyOn   bool   `json:"proxyOn"` // 系统代理是否已指向本工具
 	Error     string `json:"error,omitempty"`
+}
+
+// ImportResult 导入规则的结果,供前端决定是否刷新与提示。
+type ImportResult struct {
+	Rules     []scraper.Rule `json:"rules"`
+	Count     int            `json:"count"`
+	Cancelled bool           `json:"cancelled"`
 }
 
 // ScraperService 把 scraper.Engine 包装成 Wails 服务,方法暴露给前端调用。
@@ -267,6 +277,95 @@ func (s *ScraperService) RestoreSystemProxy() (Status, error) {
 	s.proxySetByUs = false
 	s.mu.Unlock()
 	return s.GetStatus(), nil
+}
+
+// ExportRules 弹出保存对话框,把当前规则写成 JSON。返回所选路径(取消时为空)。
+func (s *ScraperService) ExportRules() (string, error) {
+	s.focusUI()
+	s.mu.Lock()
+	data, err := json.MarshalIndent(s.rulesCopyLocked(), "", "  ")
+	s.mu.Unlock()
+	if err != nil {
+		return "", err
+	}
+	path, err := s.app.Dialog.SaveFile().
+		SetMessage("导出规则").
+		SetFilename("spiderman-rules.json").
+		AddFilter("JSON", "*.json").
+		AttachToWindow(s.win).
+		PromptForSingleSelection()
+	if err != nil {
+		return "", err
+	}
+	if path == "" {
+		return "", nil // 用户取消
+	}
+	if !strings.HasSuffix(strings.ToLower(path), ".json") {
+		path += ".json"
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		return "", fmt.Errorf("写入失败: %w", err)
+	}
+	return path, nil
+}
+
+// ImportRules 弹出打开对话框,读入规则 JSON 并按 ID 合并(存在则覆盖,否则新增)。
+func (s *ScraperService) ImportRules() (ImportResult, error) {
+	s.focusUI()
+	path, err := s.app.Dialog.OpenFile().
+		SetTitle("导入规则").
+		CanChooseFiles(true).
+		AddFilter("JSON", "*.json").
+		AttachToWindow(s.win).
+		PromptForSingleSelection()
+	if err != nil {
+		return ImportResult{}, err
+	}
+	if path == "" {
+		return ImportResult{Cancelled: true}, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ImportResult{}, fmt.Errorf("读取失败: %w", err)
+	}
+	var imported []scraper.Rule
+	if err := json.Unmarshal(data, &imported); err != nil {
+		return ImportResult{}, fmt.Errorf("解析失败,文件应为规则 JSON 数组: %w", err)
+	}
+
+	s.mu.Lock()
+	n := 0
+	for _, r := range imported {
+		if r.Domain == "" || r.Key == "" { // 跳过明显无效的条目
+			continue
+		}
+		if r.ID == "" {
+			r.ID = newID()
+		}
+		found := false
+		for i := range s.rules {
+			if s.rules[i].ID == r.ID {
+				s.rules[i] = r
+				found = true
+				break
+			}
+		}
+		if !found {
+			s.rules = append(s.rules, r)
+		}
+		n++
+	}
+	if err := scraper.SaveRules(s.rules); err != nil {
+		s.mu.Unlock()
+		return ImportResult{}, err
+	}
+	out := s.rulesCopyLocked()
+	eng := s.engine
+	s.mu.Unlock()
+	if eng != nil {
+		eng.SetRules(out)
+	}
+	return ImportResult{Rules: out, Count: n}, nil
 }
 
 func (s *ScraperService) emitCapture(ev scraper.CaptureEvent) {

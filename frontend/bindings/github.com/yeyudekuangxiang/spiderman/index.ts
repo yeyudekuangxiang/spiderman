@@ -7,5 +7,6 @@ export {
 };
 
 export type {
+    ImportResult,
     Status
 } from "./models.js";

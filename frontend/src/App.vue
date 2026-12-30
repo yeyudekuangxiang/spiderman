@@ -98,6 +98,25 @@ async function toggleEnabled(r: Rule) {
   rules.value = (await ScraperService.SaveRule({ ...r, enabled: !r.enabled })) ?? []
 }
 
+async function exportRules() {
+  try {
+    const p = await ScraperService.ExportRules()
+    flash(p ? '已导出到 ' + p : '已取消')
+  } catch (e: any) {
+    flash('导出失败：' + (e?.message ?? e))
+  }
+}
+async function importRules() {
+  try {
+    const res = await ScraperService.ImportRules()
+    if (res.cancelled) return
+    rules.value = res.rules ?? []
+    flash('已导入 ' + res.count + ' 条规则')
+  } catch (e: any) {
+    flash('导入失败：' + (e?.message ?? e))
+  }
+}
+
 function openDetail(c: CaptureEvent) {
   detailItem.value = c
   detailOpen.value = true
@@ -171,6 +190,9 @@ onMounted(async () => {
     <section class="card">
       <div class="card-head">
         <h2>抓取规则</h2>
+        <span class="spacer"></span>
+        <button class="btn sm" @click="importRules">导入</button>
+        <button class="btn sm" @click="exportRules">导出</button>
         <button class="btn sm primary" @click="openNew">+ 新增规则</button>
       </div>
       <table class="grid">
