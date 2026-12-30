@@ -42,13 +42,7 @@ func main() {
 		MinWidth:         900,
 		MinHeight:        600,
 		BackgroundColour: application.NewRGB(245, 247, 250),
-		// 禁用绿色按钮与进入全屏/缩放:不再双击全屏。标题栏保持标准样式(仅标题栏可拖)。
-		FullscreenButtonState: application.ButtonDisabled,
-		MaximiseButtonState:   application.ButtonDisabled,
-		Mac: application.MacWindow{
-			CollectionBehavior: application.MacWindowCollectionBehaviorFullScreenNone,
-		},
-		URL: "/",
+		URL:              "/",
 	})
 
 	// 注入 app 与窗口;并在应用关闭时自动还原系统代理。
