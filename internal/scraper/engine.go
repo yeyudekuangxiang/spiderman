@@ -30,14 +30,34 @@ type Engine struct {
 	addr    string
 	srv     *http.Server
 	running bool
+	paused  bool
 	log     *slog.Logger
+}
+
+// DefaultAddr 默认监听地址。端口取一个冷门的高位端口,避免和 Charles(8888)
+// 这类常见抓包工具撞上。
+const DefaultAddr = "127.0.0.1:18789"
+
+// SetPaused 暂停/恢复抓取。暂停期间代理照常转发流量(网络不受影响),
+// 只是不再读取 body、不做命中判断,也就不会抓值和回传。
+func (e *Engine) SetPaused(p bool) {
+	e.mu.Lock()
+	e.paused = p
+	e.mu.Unlock()
+}
+
+// Paused 当前是否暂停抓取。
+func (e *Engine) Paused() bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.paused
 }
 
 // Options 构造 Engine 的参数。
 type Options struct {
 	CA          tls.Certificate
 	Rules       []Rule
-	Addr        string // 监听地址,默认 127.0.0.1:18789
+	Addr        string // 监听地址,默认 DefaultAddr
 	OnCapture   func(CaptureEvent)
 	Logger      *slog.Logger
 	UpstreamTLS *tls.Config // 可选,连上游的 TLS 配置
@@ -47,7 +67,7 @@ type Options struct {
 func New(opts Options) *Engine {
 	addr := opts.Addr
 	if addr == "" {
-		addr = "127.0.0.1:18789"
+		addr = DefaultAddr
 	}
 	lg := opts.Logger
 	if lg == nil {
@@ -132,7 +152,7 @@ func (e *Engine) Start() error {
 	proxy.OnRequest().DoFunc(func(req *http.Request, ctx *goproxy.ProxyCtx) (*http.Request, *http.Response) {
 		// 与任何规则都不相干的流量直接放行,连 body 都不读:既省内存,
 		// 也避免把上传的大文件整个缓存下来。
-		if !e.anyRuleMatches(req) {
+		if e.Paused() || !e.anyRuleMatches(req) {
 			return req, nil
 		}
 		body, truncated := readCapped(&req.Body, maxExtractBody)
@@ -188,6 +208,9 @@ func (e *Engine) shouldMITM(host string) bool {
 	h := hostOnly(host)
 	e.mu.RLock()
 	defer e.mu.RUnlock()
+	if e.paused { // 暂停期间不解密任何流量,全部隧道透传
+		return false
+	}
 	for _, r := range e.rules {
 		if r.Enabled && hostOnly(r.Domain) == h {
 			return true

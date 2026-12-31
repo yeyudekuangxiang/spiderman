@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted } from 'vue'
 import { Events } from '@wailsio/runtime'
 import ToastView from './ToastView.vue'
 import { ScraperService } from '../bindings/github.com/yeyudekuangxiang/spiderman'
@@ -84,12 +84,34 @@ async function wrap(fn: () => Promise<Status>, okMsg?: string, errPrefix = '操�
     busy.value = false
   }
 }
-const start = () => wrap(() => ScraperService.StartProxy(), undefined, '启动失败')
-const stop = () => wrap(() => ScraperService.StopProxy())
-const trustCA = () => wrap(() => ScraperService.TrustCA(), '已处理证书信任', '信任失败')
+const trustCA = () => wrap(() => ScraperService.TrustCA(), '证书已信任', '信任失败')
 const untrustCA = () => wrap(() => ScraperService.UntrustCA(), '已移除信任', '移除失败')
-const setProxy = () => wrap(() => ScraperService.SetSystemProxy(), '系统代理已开启', '开启失败')
-const restoreProxy = () => wrap(() => ScraperService.RestoreSystemProxy(), '系统代理已关闭', '关闭失败')
+const takeover = () => wrap(() => ScraperService.TakeoverProxy(), '已接管系统代理', '接管失败')
+const release = () => wrap(() => ScraperService.ReleaseProxy(), '已还原系统代理', '还原失败')
+const pause = () => wrap(() => ScraperService.SetPaused(true), '已暂停抓取', '操作失败')
+const resume = () => wrap(() => ScraperService.SetPaused(false), '已恢复抓取', '操作失败')
+const toggleAuto = () =>
+  wrap(() => ScraperService.SetAutoTakeover(!status.value?.autoTakeover), undefined, '保存失败')
+
+// 设置弹窗
+const settingsOpen = ref(false)
+const helpOpen = ref(false)
+
+// 顶部总状态：全部就绪才显示绿灯，否则列出缺什么。
+const ready = computed(() => {
+  const s = status.value
+  return !!s && s.running && s.caTrusted && s.proxyOn && !s.paused
+})
+const stateText = computed(() => {
+  const s = status.value
+  if (!s) return '检查中…'
+  if (s.paused) return '已暂停'
+  if (!s.running) return '未监听'
+  if (!s.caTrusted) return '待信任证书'
+  if (!s.proxyOn) return '待接管代理'
+  return '已就绪'
+})
+function clearLog() { captures.value = [] }
 
 // ---- 规则编辑 ----
 function openNew() {
@@ -190,6 +212,21 @@ async function importRules() {
 
 // ---- 展示 ----
 function fieldsSummary(r: Rule) { return (r.fields ?? []).map(f => f.name).join(', ') || '—' }
+
+// 规则卡次行：把匹配条件压成一行，别再铺成 9 列表格。
+function matchSummary(r: Rule) {
+  return r.domain + (r.path || '')
+}
+function metaSummary(r: Rule) {
+  const bits = [r.method ? r.method : '任意方法']
+  bits.push(`取值 ${(r.fields ?? []).length}`)
+  if (r.conditions?.length) bits.push(`条件 ${r.conditions.length}`)
+  return bits.join(' · ')
+}
+// 规则卡的 ⋯ 菜单，同一时刻只展开一个。
+const menuFor = ref<string | null>(null)
+function toggleMenu(id: string) { menuFor.value = menuFor.value === id ? null : id }
+function withMenuClosed(fn: () => void) { menuFor.value = null; fn() }
 function openDetail(c: CaptureEvent) { detailItem.value = c; detailOpen.value = true }
 function mask(tok: string) {
   if (!tok) return ''
@@ -225,82 +262,102 @@ onMounted(async () => {
     <header class="topbar">
       <div class="brand">🕷 Spiderman</div>
       <div class="status">
-        <span class="dot" :class="{ on: status?.running }"></span>
-        <span v-if="status?.running">监听中 · {{ status?.addr }}</span>
-        <span v-else>未运行</span>
+        <span class="dot" :class="{ on: ready, warn: !ready }"></span>
+        <span class="state" :class="{ ok: ready }">{{ stateText }}</span>
+        <span class="sub">
+          证书 {{ status?.caTrusted ? '✓' : '✗' }} · 代理 {{ status?.proxyOn ? '✓' : '✗' }} ·
+          监听 {{ status?.addr || '—' }}
+        </span>
       </div>
       <div class="actions">
-        <button v-if="!status?.running" class="btn primary" :disabled="busy" @click="start">启动代理</button>
-        <button v-else class="btn" :disabled="busy" @click="stop">停止</button>
+        <button v-if="status?.paused" class="btn primary sm" :disabled="busy" @click="resume">恢复抓取</button>
+        <button v-else class="btn sm" :disabled="busy || !status?.running" @click="pause">暂停抓取</button>
+        <button class="btn sm icon" title="设置" @click="settingsOpen = true">⚙</button>
       </div>
     </header>
 
-    <!-- 证书 + 系统代理 -->
-    <section class="card">
-      <div class="setup-row">
-        <span class="badge" :class="status?.caTrusted ? 'ok' : 'warn'">
-          {{ status?.caTrusted ? '证书已信任' : '证书未信任' }}
-        </span>
-        <code v-if="status?.caPath" class="path ellipsis">{{ status?.caPath }}</code>
-        <span class="spacer"></span>
-        <button v-if="!status?.caTrusted" class="btn sm primary" :disabled="busy" @click="trustCA">信任证书</button>
-        <button v-else class="btn sm" :disabled="busy" @click="untrustCA">移除信任</button>
+    <!-- 提醒条：只在某一步没做好时出现，做好了自动消失 -->
+    <section class="tips">
+      <div v-if="!status?.caTrusted" class="tip warn">
+        <span class="tip-ico">⚠️</span>
+        <div class="tip-body">
+          <div class="tip-title">证书未信任，命中规则的站点会报证书错误</div>
+          <div class="tip-sub">装一次长期有效；会弹 macOS 自带的授权框，输入电脑登录密码即可</div>
+        </div>
+        <button class="btn sm primary" :disabled="busy" @click="trustCA">去信任</button>
       </div>
-      <div class="setup-row">
-        <span class="badge" :class="status?.proxyOn ? 'ok' : 'warn'">
-          {{ status?.proxyOn ? '系统代理已开' : '系统代理未开' }}
-        </span>
-        <span class="muted">→ <code>{{ status?.addr || '127.0.0.1:18789' }}</code></span>
-        <span class="spacer"></span>
-        <button v-if="!status?.proxyOn" class="btn sm primary" :disabled="busy" @click="setProxy">开启系统代理</button>
-        <button v-else class="btn sm" :disabled="busy" @click="restoreProxy">关闭系统代理</button>
+      <div v-if="!status?.proxyOn" class="tip danger">
+        <span class="tip-ico">⛔</span>
+        <div class="tip-body">
+          <div class="tip-title">
+            系统代理没有指向本工具<template v-if="status?.proxyBy">，当前指向 {{ status?.proxyBy }}</template>
+          </div>
+          <div class="tip-sub">
+            流量不会进入本工具，抓不到任何值。
+            <template v-if="status?.proxyBy">若那是 Charles 等抓包工具，先退出它再重新接管。</template>
+          </div>
+        </div>
+        <button class="btn sm primary" :disabled="busy" @click="takeover">重新接管</button>
       </div>
-      <p v-if="status?.error" class="err">{{ status?.error }}</p>
-      <p class="hint">
-        代理已随应用自动启动监听。① 点「信任证书」装入本机 CA——这步会弹 <b>macOS 自带</b>的授权框
-        （标题/文案由系统控制，第三方应用改不了，也无法跳过），装一次就长期有效；② 点「开启系统代理」——
-        管理员账户直接生效，<b>不需要输密码</b>。③ 打开小程序触发请求即可。
-        抓到结果会在屏幕右上角浮出提示（显示在所有应用之上）。关闭软件时会自动还原系统代理。
-      </p>
+      <div v-if="status?.conflict" class="tip danger">
+        <span class="tip-ico">⛔</span>
+        <div class="tip-body"><div class="tip-title">{{ status?.conflict }}</div></div>
+      </div>
+      <div v-if="status?.paused" class="tip warn">
+        <span class="tip-ico">⏸</span>
+        <div class="tip-body">
+          <div class="tip-title">已暂停抓取</div>
+          <div class="tip-sub">代理仍在转发流量，网络不受影响，只是不再抓值</div>
+        </div>
+        <button class="btn sm primary" :disabled="busy" @click="resume">恢复抓取</button>
+      </div>
+      <div v-if="status?.error" class="tip danger">
+        <span class="tip-ico">⛔</span>
+        <div class="tip-body"><div class="tip-title">{{ status?.error }}</div></div>
+      </div>
     </section>
 
     <!-- 规则 -->
     <section class="card">
       <div class="card-head">
         <h2>抓取规则</h2>
+        <span class="count">{{ rules.length }} 条 · {{ rules.filter(r => r.enabled).length }} 条启用</span>
         <span class="spacer"></span>
         <button class="btn sm" @click="importRules">导入</button>
         <button class="btn sm" @click="exportRules">导出</button>
         <button class="btn sm primary" @click="openNew">+ 新增规则</button>
       </div>
-      <table class="grid">
-        <thead>
-          <tr>
-            <th>启用</th><th>名称</th><th>域名</th><th>路径</th><th>方法</th>
-            <th>取值</th><th>条件</th><th>Webhook</th><th></th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="r in rules" :key="r.id">
-            <td><input type="checkbox" :checked="r.enabled" @change="toggleEnabled(r)" /></td>
-            <td>{{ r.name }}</td>
-            <td><code>{{ r.domain }}</code></td>
-            <td><code v-if="r.path">{{ r.path }}</code><span v-else class="muted">任意</span></td>
-            <td>{{ r.method || '任意' }}</td>
-            <td><code>{{ fieldsSummary(r) }}</code></td>
-            <td><span class="muted">{{ r.conditions?.length ? r.conditions.length + ' 个' : '—' }}</span></td>
-            <td><span class="muted">{{ r.webhook ? '已配置' : '—' }}</span></td>
-            <td class="row-ops">
-              <button class="link" @click="openEdit(r)">编辑</button>
-              <button class="link" @click="copyRule(r)">复制</button>
-              <button class="link danger" @click="removeRule(r)">删除</button>
-            </td>
-          </tr>
-          <tr v-if="rules.length === 0">
-            <td colspan="9" class="muted center">还没有规则，点「新增规则」创建一条。</td>
-          </tr>
-        </tbody>
-      </table>
+      <div class="rule-list">
+        <div v-for="r in rules" :key="r.id" class="rule" :class="{ off: !r.enabled }">
+          <label class="sw" :title="r.enabled ? '已启用' : '已停用'">
+            <input type="checkbox" :checked="r.enabled" @change="toggleEnabled(r)" />
+            <span class="track"></span>
+          </label>
+          <div class="rule-main">
+            <div class="rule-line1">
+              <span class="rule-name">{{ r.name }}</span>
+              <span class="badge" :class="r.webhook ? 'ok' : 'neutral'">
+                {{ r.webhook ? '已配置推送' : '仅本地提示' }}
+              </span>
+            </div>
+            <div class="rule-line2">
+              <code class="match">{{ matchSummary(r) }}</code>
+              <span class="meta">{{ metaSummary(r) }}</span>
+            </div>
+          </div>
+          <div class="rule-ops">
+            <button class="dots" @click.stop="toggleMenu(r.id)">⋯</button>
+            <div v-if="menuFor === r.id" class="menu" @click.stop>
+              <button @click="withMenuClosed(() => openEdit(r))">编辑</button>
+              <button @click="withMenuClosed(() => copyRule(r))">复制</button>
+              <button class="danger" @click="withMenuClosed(() => removeRule(r))">删除</button>
+            </div>
+          </div>
+        </div>
+        <div v-if="rules.length === 0" class="muted center empty">
+          还没有规则，点「新增规则」创建一条。
+        </div>
+      </div>
     </section>
 
     <!-- 抓取记录 -->
@@ -310,6 +367,7 @@ onMounted(async () => {
         <span class="spacer"></span>
         <span class="muted">点一条可查看请求全文</span>
         <button class="btn sm" title="弹一条示例提示，确认提示能浮在微信等应用之上" @click="testToast">测试提示</button>
+        <button class="btn sm" :disabled="captures.length === 0" @click="clearLog">清空</button>
       </div>
       <ul class="log">
         <li v-for="(c, i) in captures" :key="i" class="clickable" @click="openDetail(c)">
@@ -324,6 +382,89 @@ onMounted(async () => {
         <li v-if="captures.length === 0" class="muted">暂无。启动代理后，命中规则的值会出现在这里。</li>
       </ul>
     </section>
+
+    <!-- 设置 -->
+    <div v-if="settingsOpen" class="modal-mask" @click.self="settingsOpen = false">
+      <div class="modal scroll">
+        <h3>设置</h3>
+
+        <div class="srow">
+          <div class="srow-main">
+            <div class="srow-title">本机证书</div>
+            <div class="srow-sub">
+              <span class="badge" :class="status?.caTrusted ? 'ok' : 'warn'">
+                {{ status?.caTrusted ? '已信任' : '未信任' }}
+              </span>
+              <code class="ellipsis small">{{ status?.caPath }}</code>
+            </div>
+          </div>
+          <button v-if="!status?.caTrusted" class="btn sm primary" :disabled="busy" @click="trustCA">信任证书</button>
+          <button v-else class="btn sm" :disabled="busy" @click="untrustCA">移除信任</button>
+        </div>
+
+        <div class="srow">
+          <div class="srow-main">
+            <div class="srow-title">系统代理</div>
+            <div class="srow-sub">
+              <span class="badge" :class="status?.proxyOn ? 'ok' : 'warn'">
+                {{ status?.proxyOn ? '已接管' : '未接管' }}
+              </span>
+              <span class="muted">
+                <template v-if="status?.prevProxy">接管前：{{ status?.prevProxy }}（退出时还原）</template>
+                <template v-else>退出时会关闭代理</template>
+              </span>
+            </div>
+          </div>
+          <button v-if="!status?.proxyOn" class="btn sm primary" :disabled="busy" @click="takeover">接管</button>
+          <button v-else class="btn sm" :disabled="busy" @click="release">还原</button>
+        </div>
+
+        <div class="srow">
+          <div class="srow-main">
+            <div class="srow-title">启动时自动接管系统代理</div>
+            <div class="srow-sub muted">关掉后需要自己点「接管」；同时用 Charles 等工具时建议关掉</div>
+          </div>
+          <label class="sw">
+            <input type="checkbox" :checked="status?.autoTakeover" :disabled="busy" @change="toggleAuto" />
+            <span class="track"></span>
+          </label>
+        </div>
+
+        <div class="srow">
+          <div class="srow-main">
+            <div class="srow-title">监听地址</div>
+            <div class="srow-sub muted">改动需重启应用生效</div>
+          </div>
+          <code>{{ status?.addr }}</code>
+        </div>
+
+        <div class="modal-actions">
+          <button class="btn" @click="helpOpen = true; settingsOpen = false">使用帮助</button>
+          <span class="spacer"></span>
+          <button class="btn primary" @click="settingsOpen = false">完成</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 使用帮助 -->
+    <div v-if="helpOpen" class="modal-mask" @click.self="helpOpen = false">
+      <div class="modal wide scroll">
+        <h3>使用帮助</h3>
+        <ol class="help">
+          <li><b>信任证书</b>：把本机 CA 装进信任库。会弹 <b>macOS 自带</b>的授权框——它的标题与文案由系统控制，第三方应用改不了，也无法跳过。装一次长期有效。</li>
+          <li><b>系统代理</b>：应用启动时会自动接管，退出时还原成接管前的设置。管理员账户不需要输密码。</li>
+          <li><b>新增规则</b>：填域名（必填）和要取的值；配了 Webhook 就会在抓到后自动回传。</li>
+          <li><b>触发请求</b>：打开目标小程序，走一次会带所需值的请求即可。</li>
+          <li>抓到的结果会在屏幕右上角浮出提示（显示在所有应用之上，不抢焦点），也会进「抓取记录」。</li>
+        </ol>
+        <p class="muted mini">
+          注意：同一时刻只能有一个工具占用系统代理。若你也在用 Charles 等抓包工具，请先退出它，再回来点「重新接管」。
+        </p>
+        <div class="modal-actions">
+          <button class="btn primary" @click="helpOpen = false">知道了</button>
+        </div>
+      </div>
+    </div>
 
     <!-- 规则编辑器 -->
     <div v-if="editorOpen" class="modal-mask" @click.self="closeEditor">
@@ -434,8 +575,30 @@ body {
 .brand { font-size: 18px; font-weight: 700; }
 .status { display: flex; align-items: center; gap: 8px; color: #6b7280; }
 .actions { margin-left: auto; }
-.dot { width: 9px; height: 9px; border-radius: 50%; background: #9ca3af; display: inline-block; }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: #9ca3af; display: inline-block; flex: none; }
 .dot.on { background: #16a34a; box-shadow: 0 0 6px rgba(22,163,74,.6); }
+.dot.warn { background: #f59e0b; }
+
+/* 顶部一行：状态 + 主按钮 + 设置 */
+.topbar { background: #fff; border: 1px solid #e5e7eb; border-radius: 10px; padding: 10px 14px; margin-bottom: 14px; box-shadow: 0 1px 2px rgba(16,24,40,.04); }
+.state { font-weight: 600; color: #6b7280; }
+.state.ok { color: #15803d; }
+.sub { color: #9ca3af; font-size: 12.5px; }
+.actions { display: flex; gap: 8px; align-items: center; }
+.btn.icon { padding: 5px 10px; font-size: 14px; line-height: 1; }
+
+/* 提醒条：哪一步没做好才出现 */
+.tips { display: flex; flex-direction: column; gap: 10px; }
+.tips:not(:empty) { margin-bottom: 16px; }
+.tip { display: flex; align-items: center; gap: 11px; padding: 11px 14px; border-radius: 9px; border: 1px solid; }
+.tip.warn { background: #fff8e6; border-color: #f5d99b; }
+.tip.danger { background: #fdeaea; border-color: #f3b4b4; }
+.tip-ico { font-size: 15px; flex: none; }
+.tip-body { flex: 1; min-width: 0; }
+.tip-title { font-size: 12.8px; font-weight: 600; color: #7c2d12; }
+.tip.danger .tip-title { color: #991b1b; }
+.tip-sub { font-size: 11.8px; margin-top: 2px; color: #b45309; }
+.tip.danger .tip-sub { color: #b91c1c; }
 
 .card { background: #fff; border: 1px solid #e5e7eb; border-radius: 10px; padding: 14px 16px; margin-bottom: 16px; box-shadow: 0 1px 2px rgba(16,24,40,.04); }
 .card-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
@@ -457,6 +620,49 @@ body {
 .grid th, .grid td { text-align: left; padding: 8px 8px; border-bottom: 1px solid #eef0f3; }
 .grid th { color: #6b7280; font-weight: 600; }
 .row-ops { white-space: nowrap; }
+.count { color: #9ca3af; font-size: 12px; }
+.empty { padding: 22px 0; }
+
+/* 规则卡片 */
+.rule-list { display: flex; flex-direction: column; gap: 8px; }
+.rule { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid #eceff3; border-radius: 8px; background: #fbfcfd; }
+.rule:hover { border-color: #dde3ea; }
+.rule.off { opacity: .55; }
+.rule-main { flex: 1; min-width: 0; }
+.rule-line1 { display: flex; align-items: center; gap: 8px; }
+.rule-name { font-size: 13px; font-weight: 600; color: #111827; }
+.rule-line2 { display: flex; align-items: baseline; gap: 10px; margin-top: 3px; min-width: 0; }
+.match { font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60%; }
+.meta { font-size: 11.5px; color: #9ca3af; white-space: nowrap; }
+.badge.neutral { background: rgba(156,163,175,.16); color: #6b7280; }
+
+/* 开关 */
+.sw { position: relative; display: inline-flex; flex: none; cursor: pointer; }
+.sw input { position: absolute; opacity: 0; width: 0; height: 0; }
+.sw .track { width: 30px; height: 17px; border-radius: 999px; background: #d1d5db; transition: background .15s; position: relative; }
+.sw .track::after { content: ''; position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%; background: #fff; transition: transform .15s; }
+.sw input:checked + .track { background: #16a34a; }
+.sw input:checked + .track::after { transform: translateX(13px); }
+.sw input:disabled + .track { opacity: .5; cursor: not-allowed; }
+
+/* 行内 ⋯ 菜单 */
+.rule-ops { position: relative; flex: none; }
+.dots { background: none; border: none; color: #9ca3af; font-size: 17px; cursor: pointer; padding: 2px 8px; border-radius: 6px; line-height: 1; }
+.dots:hover { background: #eef1f5; color: #374151; }
+.menu { position: absolute; right: 0; top: 26px; z-index: 20; background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; box-shadow: 0 8px 24px rgba(16,24,40,.14); padding: 4px; min-width: 96px; }
+.menu button { display: block; width: 100%; text-align: left; background: none; border: none; padding: 7px 10px; font-size: 12.5px; color: #374151; cursor: pointer; border-radius: 5px; }
+.menu button:hover { background: #f3f4f6; }
+.menu button.danger { color: #dc2626; }
+
+/* 设置弹窗里的每一行 */
+.srow { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid #eef0f3; }
+.srow:last-of-type { border-bottom: none; }
+.srow-main { flex: 1; min-width: 0; }
+.srow-title { font-size: 13px; font-weight: 600; color: #111827; }
+.srow-sub { display: flex; align-items: center; gap: 8px; margin-top: 4px; font-size: 12px; min-width: 0; }
+.small { font-size: 11px; }
+.help { margin: 0 0 10px; padding-left: 20px; font-size: 12.8px; color: #374151; line-height: 1.85; }
+.help li { margin-bottom: 4px; }
 .link { background: none; border: none; color: #2563eb; cursor: pointer; padding: 2px 6px; font-size: 13px; }
 .link.danger { color: #dc2626; }
 code { background: #eef1f5; padding: 1px 6px; border-radius: 4px; color: #374151; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }

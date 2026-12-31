@@ -18,8 +18,24 @@ export interface ImportResult {
  * Status 是前端展示用的运行状态。
  */
 export interface Status {
+    /**
+     * 代理是否在监听
+     */
     "running": boolean;
+
+    /**
+     * 是否暂停抓取(代理照常转发)
+     */
+    "paused": boolean;
+
+    /**
+     * 监听地址
+     */
     "addr": string;
+
+    /**
+     * 本机 CA 是否已信任
+     */
     "caTrusted": boolean;
     "caPath": string;
 
@@ -27,5 +43,25 @@ export interface Status {
      * 系统代理是否已指向本工具
      */
     "proxyOn": boolean;
+
+    /**
+     * 启动时自动接管系统代理
+     */
+    "autoTakeover": boolean;
+
+    /**
+     * 接管前的原始代理设置(退出时还原成它)
+     */
+    "prevProxy": string;
+
+    /**
+     * 系统代理当前指向别处时,那个地址
+     */
+    "proxyBy"?: string;
+
+    /**
+     * 端口被占用等阻碍抓取的问题
+     */
+    "conflict"?: string;
     "error"?: string;
 }

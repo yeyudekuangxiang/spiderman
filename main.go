@@ -3,6 +3,9 @@ package main
 import (
 	"embed"
 	"log"
+	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -95,11 +98,19 @@ func main() {
 		app.Quit()
 	})
 
-	// 默认启动代理监听(仅本地监听,不需要授权)。设置系统代理仍由用户手动点按钮,
-	// 避免每次启动都弹密码框。监听失败(如端口被占用)只记日志,用户可在界面重试。
-	if _, err := svc.StartProxy(); err != nil {
-		log.Printf("自动启动代理监听失败: %v", err)
-	}
+	// 启动即开始监听,并按偏好自动接管系统代理(退出时还原成接管前的设置)。
+	svc.autoStart()
+
+	// Wails 的 OnShutdown 只覆盖正常退出(关窗口 / Cmd+Q)。系统关机、活动监视器里的
+	// "退出"、pkill 等发的是 SIGTERM,不处理的话系统代理会一直指着我们已经不在的端口。
+	// SIGKILL 拦不住,那种情况由落盘的接管记录在下次启动时兜底。
+	go func() {
+		sig := make(chan os.Signal, 1)
+		signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+		<-sig
+		svc.onShutdown()
+		os.Exit(0)
+	}()
 
 	if err := app.Run(); err != nil {
 		log.Fatal(err)

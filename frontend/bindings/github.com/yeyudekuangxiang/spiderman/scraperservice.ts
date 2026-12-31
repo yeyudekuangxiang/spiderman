@@ -54,10 +54,10 @@ export function ImportRules(): $CancellablePromise<$models.ImportResult> {
 }
 
 /**
- * RestoreSystemProxy 一键关闭系统代理。
+ * ReleaseProxy 还原系统代理为接管前的设置。
  */
-export function RestoreSystemProxy(): $CancellablePromise<$models.Status> {
-    return $Call.ByID(3041982862);
+export function ReleaseProxy(): $CancellablePromise<$models.Status> {
+    return $Call.ByID(1633825272);
 }
 
 /**
@@ -68,6 +68,13 @@ export function SaveRule(r: scraper$0.Rule): $CancellablePromise<scraper$0.Rule[
 }
 
 /**
+ * SetAutoTakeover 设置"启动时自动接管系统代理"并落盘。
+ */
+export function SetAutoTakeover(on: boolean): $CancellablePromise<$models.Status> {
+    return $Call.ByID(1917075675, on);
+}
+
+/**
  * SetListenAddr 修改监听地址,仅在未运行时允许。
  */
 export function SetListenAddr(addr: string): $CancellablePromise<$models.Status> {
@@ -75,10 +82,10 @@ export function SetListenAddr(addr: string): $CancellablePromise<$models.Status>
 }
 
 /**
- * SetSystemProxy 一键把系统代理指向本工具监听地址。
+ * SetPaused 暂停/恢复抓取。暂停期间代理仍在转发流量,网络不受影响,只是不抓值。
  */
-export function SetSystemProxy(): $CancellablePromise<$models.Status> {
-    return $Call.ByID(2585666232);
+export function SetPaused(p: boolean): $CancellablePromise<$models.Status> {
+    return $Call.ByID(4248936087, p);
 }
 
 /**
@@ -89,10 +96,10 @@ export function StartProxy(): $CancellablePromise<$models.Status> {
 }
 
 /**
- * StopProxy 停止代理。
+ * TakeoverProxy 接管系统代理:先记下当前设置(退出时还原成它),再指向本工具。
  */
-export function StopProxy(): $CancellablePromise<$models.Status> {
-    return $Call.ByID(1803513581);
+export function TakeoverProxy(): $CancellablePromise<$models.Status> {
+    return $Call.ByID(684549070);
 }
 
 /**

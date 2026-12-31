@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"runtime"
 	"strings"
@@ -19,12 +20,18 @@ import (
 
 // Status 是前端展示用的运行状态。
 type Status struct {
-	Running   bool   `json:"running"`
-	Addr      string `json:"addr"`
-	CATrusted bool   `json:"caTrusted"`
+	Running   bool   `json:"running"`   // 代理是否在监听
+	Paused    bool   `json:"paused"`    // 是否暂停抓取(代理照常转发)
+	Addr      string `json:"addr"`      // 监听地址
+	CATrusted bool   `json:"caTrusted"` // 本机 CA 是否已信任
 	CAPath    string `json:"caPath"`
 	ProxyOn   bool   `json:"proxyOn"` // 系统代理是否已指向本工具
-	Error     string `json:"error,omitempty"`
+
+	AutoTakeover bool   `json:"autoTakeover"`       // 启动时自动接管系统代理
+	PrevProxy    string `json:"prevProxy"`          // 接管前的原始代理设置(退出时还原成它)
+	ProxyBy      string `json:"proxyBy,omitempty"`  // 系统代理当前指向别处时,那个地址
+	Conflict     string `json:"conflict,omitempty"` // 端口被占用等阻碍抓取的问题
+	Error        string `json:"error,omitempty"`
 }
 
 // ImportResult 导入规则的结果,供前端决定是否刷新与提示。
@@ -49,6 +56,10 @@ type ScraperService struct {
 
 	toast      *application.WebviewWindow // 置顶悬浮提示窗(不抢焦点)
 	toastTimer *time.Timer                // 自动隐藏计时器
+
+	settings scraper.Settings      // 用户偏好(自动接管等)
+	prev     scraper.ProxySnapshot // 接管前的系统代理设置,退出时还原成它
+	conflict string                // 启动监听失败等问题,显示在界面上
 }
 
 const (
@@ -73,7 +84,16 @@ var toastUsesParking = runtime.GOOS == "windows"
 
 // NewScraperService 加载规则,并加载或生成持久化 CA。
 func NewScraperService() *ScraperService {
-	s := &ScraperService{addr: "127.0.0.1:18789"}
+	st := scraper.LoadSettings()
+	s := &ScraperService{addr: st.Addr, settings: st}
+
+	// 上次若是崩溃/被强杀,还原逻辑没机会执行,系统代理会一直指着我们已经不在的端口
+	// (表现为整机上不了网)。这里把那份"接管前的原始设置"接过来继续当还原目标;
+	// 本次启动后我们又开始监听了,网络自然恢复。
+	if old, ok := scraper.LoadTakeover(); ok {
+		s.prev = old.Previous
+		log.Printf("检测到上次未正常还原系统代理,已接管其原始设置: %s", old.Previous.Describe())
+	}
 	rules, err := scraper.LoadRules()
 	if err != nil {
 		rules = scraper.DefaultRules()
@@ -168,13 +188,36 @@ func (s *ScraperService) focusUI() {
 	}
 }
 
-// onShutdown 应用关闭时调用:若本次由我们设过系统代理,则自动还原。
+// autoStart 应用启动时调用:开始监听,并按偏好自动接管系统代理。
+// 失败不阻断启动,只把原因记在 Conflict 里显示到界面上。
+func (s *ScraperService) autoStart() {
+	if _, err := s.StartProxy(); err != nil {
+		log.Printf("自动启动代理监听失败: %v", err)
+		return
+	}
+	s.mu.Lock()
+	auto := s.settings.AutoTakeover
+	s.mu.Unlock()
+	if !auto {
+		return
+	}
+	if err := s.takeover(); err != nil {
+		log.Printf("自动接管系统代理失败: %v", err)
+		s.mu.Lock()
+		s.conflict = "自动接管系统代理失败:" + err.Error()
+		s.mu.Unlock()
+	}
+}
+
+// onShutdown 应用关闭时调用:把系统代理还原成接管前的设置。
 func (s *ScraperService) onShutdown() {
 	s.mu.Lock()
 	setByUs := s.proxySetByUs
 	s.mu.Unlock()
 	if setByUs {
-		_ = scraper.RestoreSystemProxy()
+		if err := s.release(); err != nil {
+			log.Printf("退出时还原系统代理失败: %v", err)
+		}
 	}
 }
 
@@ -182,13 +225,17 @@ func (s *ScraperService) onShutdown() {
 func (s *ScraperService) GetStatus() Status {
 	s.mu.Lock()
 	st := Status{
-		Running: s.engine != nil && s.engine.Running(),
-		Addr:    s.addr,
-		CAPath:  s.caPath,
-		Error:   s.caErr,
+		Running:      s.engine != nil && s.engine.Running(),
+		Addr:         s.addr,
+		CAPath:       s.caPath,
+		Error:        s.caErr,
+		AutoTakeover: s.settings.AutoTakeover,
+		PrevProxy:    s.prev.Describe(),
+		Conflict:     s.conflict,
 	}
 	if s.engine != nil {
 		st.Addr = s.engine.Addr()
+		st.Paused = s.engine.Paused()
 	}
 	s.mu.Unlock()
 
@@ -197,6 +244,15 @@ func (s *ScraperService) GetStatus() Status {
 		st.CATrusted = trusted
 	}
 	st.ProxyOn = scraper.IsSystemProxyOn(st.Addr)
+	// 系统代理指向别处时(例如 Charles 抢走了),把那个地址报出来,
+	// 否则用户只会看到"抓不到",完全不知道流量去哪了。
+	if !st.ProxyOn {
+		if cur, err := scraper.ReadSystemProxy(); err == nil {
+			if d := cur.Describe(); d != "未开启代理" {
+				st.ProxyBy = d
+			}
+		}
+	}
 	return st
 }
 
@@ -303,24 +359,27 @@ func (s *ScraperService) StartProxy() (Status, error) {
 		OnCapture: s.emitCapture,
 	})
 	if err := e.Start(); err != nil {
+		// 端口被占用是最常见的原因,单独记下来显示在界面上,不然用户只看到"抓不到"。
+		s.conflict = fmt.Sprintf("监听 %s 失败(端口可能被其它程序占用):%v", s.addr, err)
 		s.mu.Unlock()
 		return s.GetStatus(), err
 	}
+	s.conflict = ""
 	s.engine = e
 	s.addr = e.Addr()
 	s.mu.Unlock()
 	return s.GetStatus(), nil
 }
 
-// StopProxy 停止代理。
-func (s *ScraperService) StopProxy() (Status, error) {
+// SetPaused 暂停/恢复抓取。暂停期间代理仍在转发流量,网络不受影响,只是不抓值。
+func (s *ScraperService) SetPaused(p bool) (Status, error) {
 	s.mu.Lock()
 	e := s.engine
-	s.engine = nil
 	s.mu.Unlock()
-	if e != nil {
-		_ = e.Stop()
+	if e == nil {
+		return s.GetStatus(), fmt.Errorf("代理未在运行")
 	}
+	e.SetPaused(p)
 	return s.GetStatus(), nil
 }
 
@@ -351,33 +410,101 @@ func (s *ScraperService) UntrustCA() (Status, error) {
 	return s.GetStatus(), nil
 }
 
-// SetSystemProxy 一键把系统代理指向本工具监听地址。
-func (s *ScraperService) SetSystemProxy() (Status, error) {
-	s.focusUI()
+// TakeoverProxy 接管系统代理:先记下当前设置(退出时还原成它),再指向本工具。
+func (s *ScraperService) TakeoverProxy() (Status, error) {
+	if err := s.takeover(); err != nil {
+		return s.GetStatus(), authErr("接管系统代理", err)
+	}
+	return s.GetStatus(), nil
+}
+
+// takeover 接管系统代理。已经指向我们时直接返回。
+func (s *ScraperService) takeover() error {
 	s.mu.Lock()
 	addr := s.addr
 	if s.engine != nil {
 		addr = s.engine.Addr()
 	}
 	s.mu.Unlock()
+
+	if scraper.IsSystemProxyOn(addr) {
+		// 已经指向我们了(通常是上次崩溃留下的)。这里仍要认领所有权并补上落盘记录,
+		// 否则退出时会以为"不是我们设的"而不做还原,代理就永远留在那儿了。
+		s.mu.Lock()
+		s.proxySetByUs = true
+		prev := s.prev
+		s.mu.Unlock()
+		_ = scraper.SaveTakeover(scraper.TakeoverState{
+			PID: os.Getpid(), Addr: addr, Previous: prev,
+		})
+		return nil
+	}
+	// 接管前先拍快照。注意不要把"我们自己"存成原始设置:
+	// 崩溃重启后系统代理可能已经指向我们,那时应沿用上次记下的原始设置。
+	cur, err := scraper.ReadSystemProxy()
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	if s.prev.OS == "" {
+		s.prev = cur
+	}
+	prev := s.prev
+	s.mu.Unlock()
+
 	if err := scraper.SetSystemProxy(addr); err != nil {
-		return s.GetStatus(), authErr("设置系统代理", err)
+		return err
 	}
 	s.mu.Lock()
 	s.proxySetByUs = true
 	s.mu.Unlock()
+	// 落盘:崩溃时还原逻辑跑不到,下次启动靠这份记录找回原始设置。
+	_ = scraper.SaveTakeover(scraper.TakeoverState{
+		PID: os.Getpid(), Addr: addr, Previous: prev,
+	})
+	return nil
+}
+
+// ReleaseProxy 还原系统代理为接管前的设置。
+func (s *ScraperService) ReleaseProxy() (Status, error) {
+	if err := s.release(); err != nil {
+		return s.GetStatus(), authErr("还原系统代理", err)
+	}
 	return s.GetStatus(), nil
 }
 
-// RestoreSystemProxy 一键关闭系统代理。
-func (s *ScraperService) RestoreSystemProxy() (Status, error) {
-	s.focusUI()
-	if err := scraper.RestoreSystemProxy(); err != nil {
-		return s.GetStatus(), authErr("关闭系统代理", err)
+// release 把系统代理还原成接管前的样子;没有快照时退回"关闭代理"。
+func (s *ScraperService) release() error {
+	s.mu.Lock()
+	prev := s.prev
+	s.mu.Unlock()
+
+	var err error
+	if prev.OS != "" {
+		err = scraper.ApplySystemProxy(prev)
+	} else {
+		err = scraper.RestoreSystemProxy()
+	}
+	if err != nil {
+		return err
 	}
 	s.mu.Lock()
 	s.proxySetByUs = false
+	s.prev = scraper.ProxySnapshot{}
 	s.mu.Unlock()
+	scraper.ClearTakeover()
+	return nil
+}
+
+// SetAutoTakeover 设置"启动时自动接管系统代理"并落盘。
+func (s *ScraperService) SetAutoTakeover(on bool) (Status, error) {
+	s.mu.Lock()
+	s.settings.AutoTakeover = on
+	st := s.settings
+	s.mu.Unlock()
+	if err := scraper.SaveSettings(st); err != nil {
+		return s.GetStatus(), err
+	}
 	return s.GetStatus(), nil
 }
 
