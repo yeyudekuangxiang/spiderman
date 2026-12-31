@@ -12,7 +12,6 @@
 - Node 20+（前端构建）
 - Wails v3 CLI：`go install github.com/wailsapp/wails/v3/cmd/wails3@latest`
 
-不需要 mkcert 或任何外部证书工具：CA 由程序自己生成并保存在本机。
 
 ## 开发 / 构建
 
@@ -102,6 +101,7 @@ go test ./internal/scraper/
 ## 安全须知
 
 - **CA 私钥只在本机生成、从不外传**，存放于 `<用户配置目录>/spiderman/`，目录 `0700`、私钥文件 `0600`。每台设备各自生成，互不相同。
+  （Windows 上 Go 的权限位不映射成 ACL，同机其他用户仍可能读到该目录；介意的话请用 NTFS 权限或 BitLocker 自行限制。）
 - 本机信任该 CA 之后，持有这个私钥的人就能对本机伪造任意站点的 HTTPS 证书。**不用的时候点「移除信任」**，尤其是公用电脑。
 - 代理**只监听 `127.0.0.1`**，不接受局域网连接，也没有对外开放的管理接口。
 - 只对命中规则域名的连接做 MITM，其它流量不解密。
@@ -116,4 +116,15 @@ go test ./internal/scraper/
 - 响应体若用 brotli（`Content-Encoding: br`）压缩，取值时不解压（gzip / deflate 支持；且代理默认会让上游返回明文，实际很少遇到）。
 - 单个请求或响应体超过 8 MiB 时只转发、不取值，避免把大文件读进内存。
 - Android 7+ 的 app 默认不信任用户安装的 CA，在 Android 上通常需要 root；Windows / macOS / iOS 装好 CA 即可。
-- 系统代理的开关目前只实现了 macOS（`networksetup`）与 Windows（注册表）。
+- 系统代理的开关目前只实现了 macOS（`networksetup`）与 Windows（注册表 + `InternetSetOption` 广播）。Linux 未实现。
+
+## 平台差异
+
+| | macOS | Windows |
+| --- | --- | --- |
+| 信任证书 | `security add-trusted-cert` 写入登录钥匙串，弹系统授权框 | `certutil -f -user -addstore Root`，写入 `CurrentUser\Root`，弹系统安装确认 |
+| 系统代理 | `networksetup`，需要管理员权限，弹本应用自己的密码框 | 写 `HKCU` 注册表，**不需要管理员、不弹密码框**，改完广播 `INTERNET_OPTION_SETTINGS_CHANGED`/`REFRESH` 让运行中的程序立即生效 |
+| 抓取提示 | 非激活浮动面板（`NSPanel`），置顶且不抢焦点 | 置顶 + 不占任务栏；因 `Show()` 会激活窗口抢焦点，改为常驻窗口靠移进/移出屏幕来显示收起（`SetWindowPos` 带 `SWP_NOACTIVATE`） |
+| 外部命令 | 直接执行 | 统一加 `CREATE_NO_WINDOW`，否则每条 `certutil`/`reg` 都会闪一个黑色控制台窗口 |
+
+> Windows 端的代码已按上述平台特性实现并可交叉编译，但**尚未在真机上验证过**。若遇到问题，优先看「信任证书」「开启系统代理」两步是否真的生效（可在 `Internet 选项 → 连接 → 局域网设置` 里核对代理地址）。

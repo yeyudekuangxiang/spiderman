@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -56,7 +57,19 @@ const (
 	// toastWidth / toastHeight 悬浮提示窗尺寸,建窗与定位共用。
 	toastWidth  = 380
 	toastHeight = 104
+	// toastParkY 提示"收起"时挪到的屏幕外纵坐标(仅 Windows 用,见 showToast)。
+	toastParkY = -32000
 )
+
+// toastUsesParking 提示窗是否用"挪出屏幕"代替隐藏。
+//
+// macOS:窗口是非激活浮动面板,Show() 走 orderFrontRegardless,既置顶又不抢焦点,
+// 直接显示/隐藏即可。
+// Windows:Show() 走 SW_SHOW 会激活窗口,把焦点从微信抢走;而 ShowInactive 选项
+// 虽然不激活,却会把窗口压到 Z 序最底(HWND_BOTTOM)、同时丢掉置顶,等于看不见。
+// 所以 Windows 上让窗口常驻可见,用 SetPosition 把它挪进/挪出屏幕——
+// 那条路径带 SWP_NOACTIVATE|SWP_NOZORDER,既不激活也不影响置顶。
+var toastUsesParking = runtime.GOOS == "windows"
 
 // NewScraperService 加载规则,并加载或生成持久化 CA。
 func NewScraperService() *ScraperService {
@@ -90,9 +103,9 @@ func (s *ScraperService) setToast(w *application.WebviewWindow) {
 	s.mu.Unlock()
 }
 
-// showToast 把悬浮提示窗挪到主屏右上角并显示,到点自动隐藏。
-// 该窗口是 macOS 的非激活浮动面板:显示在所有应用之上,且不会把焦点从微信抢走。
-// 提示内容由窗口内的前端监听 token:captured 事件自行渲染,这里只负责显示/隐藏。
+// showToast 把悬浮提示窗挪到主屏右上角显示出来,到点自动收起。
+// 全程不抢焦点:用户可以一边在微信里操作一边看到结果。
+// 提示内容由窗口内的前端监听 token:captured 事件自行渲染,这里只管显示/收起。
 func (s *ScraperService) showToast() {
 	s.mu.Lock()
 	w, app := s.toast, s.app
@@ -101,7 +114,7 @@ func (s *ScraperService) showToast() {
 		return
 	}
 
-	// 定位:主屏工作区右上角,留出边距。拿不到屏幕信息时就用窗口当前位置。
+	// 定位:主屏工作区右上角,留出边距。拿不到屏幕信息时退回窗口当前位置。
 	if app != nil {
 		if sc := app.Screen.GetPrimary(); sc != nil {
 			const margin = 18
@@ -110,21 +123,38 @@ func (s *ScraperService) showToast() {
 			w.SetPosition(x, y)
 		}
 	}
-	w.Show()
+	if !toastUsesParking {
+		w.Show()
+	}
 
 	s.mu.Lock()
 	if s.toastTimer != nil {
 		s.toastTimer.Stop() // 连续抓到多条时顺延,不要提前收起
 	}
-	s.toastTimer = time.AfterFunc(toastHideAfter, func() {
-		s.mu.Lock()
-		tw := s.toast
-		s.mu.Unlock()
-		if tw != nil {
-			tw.Hide()
-		}
-	})
+	s.toastTimer = time.AfterFunc(toastHideAfter, func() { s.hideToast() })
 	s.mu.Unlock()
+}
+
+// hideToast 收起悬浮提示。
+func (s *ScraperService) hideToast() {
+	s.mu.Lock()
+	w, app := s.toast, s.app
+	s.mu.Unlock()
+	if w == nil {
+		return
+	}
+	if toastUsesParking {
+		// 挪到屏幕外而不是隐藏:下次再显示时无需 Show(),也就不会抢焦点。
+		x := 0
+		if app != nil {
+			if sc := app.Screen.GetPrimary(); sc != nil {
+				x = sc.WorkArea.X + sc.WorkArea.Width - toastWidth - 18
+			}
+		}
+		w.SetPosition(x, toastParkY)
+		return
+	}
+	w.Hide()
 }
 
 // focusUI 把主窗口带到前台,让随后弹出的系统授权框获得焦点(指纹可直接点)。

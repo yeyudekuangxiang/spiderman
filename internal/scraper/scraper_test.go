@@ -460,3 +460,36 @@ func TestEngineOversizedResponseForwardedIntact(t *testing.T) {
 		t.Fatalf("超限响应不应触发抓取,实际 %d 次", captured)
 	}
 }
+
+// Windows 的 reg query 输出解析。没有 Windows 机器时这部分最容易写错，
+// 这里按 reg.exe 的真实输出格式固化下来（解析逻辑本身与平台无关）。
+func TestRegQueryParsing(t *testing.T) {
+	enabled := "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\r\n" +
+		"    ProxyEnable    REG_DWORD    0x1\r\n\r\n"
+	disabled := "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\r\n" +
+		"    ProxyEnable    REG_DWORD    0x0\r\n\r\n"
+	// 0x10 曾经会被 strings.Contains(out, "0x1") 误判成「已开启」。
+	sixteen := "    ProxyEnable    REG_DWORD    0x10\r\n"
+
+	if !regDWORDIsOne(enabled) {
+		t.Error("0x1 应判为已开启")
+	}
+	if regDWORDIsOne(disabled) {
+		t.Error("0x0 应判为未开启")
+	}
+	if regDWORDIsOne(sixteen) {
+		t.Error("0x10 不应判为已开启")
+	}
+	if regDWORDIsOne("") {
+		t.Error("空输出(键不存在)应判为未开启")
+	}
+
+	server := "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\r\n" +
+		"    ProxyServer    REG_SZ    127.0.0.1:18789\r\n\r\n"
+	if got := regSZValue(server); got != "127.0.0.1:18789" {
+		t.Errorf("代理地址 = %q,期望 127.0.0.1:18789", got)
+	}
+	if got := regSZValue(""); got != "" {
+		t.Errorf("空输出应返回空串,实际 %q", got)
+	}
+}

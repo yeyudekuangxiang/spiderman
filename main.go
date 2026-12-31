@@ -49,7 +49,7 @@ func main() {
 	// 抓取结果提示窗:macOS 的非激活浮动面板——显示在所有应用之上(包括微信全屏时),
 	// 且不会把焦点抢走,用户可以一边在微信里操作一边看到"已推送成功/失败"。
 	// 默认隐藏,由 ScraperService 在抓到值时显示、数秒后自动隐藏。
-	toast := app.Window.NewWithOptions(application.WebviewWindowOptions{
+	toastOpts := application.WebviewWindowOptions{
 		Name:              "toast",
 		Width:             toastWidth,
 		Height:            toastHeight,
@@ -71,7 +71,18 @@ func main() {
 			CollectionBehavior: application.MacWindowCollectionBehaviorCanJoinAllSpaces |
 				application.MacWindowCollectionBehaviorFullScreenAuxiliary,
 		},
-	})
+		Windows: application.WindowsWindow{
+			HiddenOnTaskbar: true, // 提示窗不该在任务栏占一个按钮
+		},
+	}
+	if toastUsesParking {
+		// Windows:常驻可见,靠挪进/挪出屏幕代替显示/隐藏(原因见 toastUsesParking)。
+		// 初始就放在屏幕外,避免启动时在屏幕上闪一下。
+		toastOpts.Hidden = false
+		toastOpts.InitialPosition = application.WindowXY
+		toastOpts.X, toastOpts.Y = 0, toastParkY
+	}
+	toast := app.Window.NewWithOptions(toastOpts)
 
 	// 注入 app 与窗口;并在应用关闭时自动还原系统代理。
 	svc.setUI(app, win)

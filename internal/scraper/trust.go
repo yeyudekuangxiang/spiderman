@@ -32,7 +32,7 @@ func IsCATrusted() (bool, error) {
 	case "darwin":
 		return domainTrusted(false) || domainTrusted(true), nil
 	case "windows":
-		err := exec.Command("certutil", "-user", "-store", "Root", caCommonName).Run()
+		err := command("certutil", "-user", "-store", "Root", caCommonName).Run()
 		return err == nil, nil
 	default:
 		return false, fmt.Errorf("暂不支持该系统的信任检测: %s", runtime.GOOS)
@@ -47,23 +47,27 @@ func IsCATrusted() (bool, error) {
 func TrustCA(certPath string) error {
 	switch runtime.GOOS {
 	case "darwin":
-		return run(exec.Command("security", "add-trusted-cert",
+		return run(command("security", "add-trusted-cert",
 			"-r", "trustRoot", "-k", loginKeychain(), certPath))
 	case "windows":
-		return run(exec.Command("certutil", "-user", "-addstore", "-f", "Root", certPath))
+		// certutil 的文档用法是「选项在动词之前」:certutil [-f] [-user] -addstore 存储名 文件。
+		// 把 -f 写在 -addstore 后面有被当成存储名的风险,这里按文档顺序给。
+		return run(command("certutil", "-f", "-user", "-addstore", "Root", certPath))
 	default:
 		return fmt.Errorf("暂不支持该系统: %s", runtime.GOOS)
 	}
 }
 
-// UntrustCA 从当前用户的信任域移除 CA(同样由系统弹一次授权框)。
+// UntrustCA 从当前用户的信任域移除 CA。
+//   - macOS:系统弹一次授权框。
+//   - Windows:按 CN 从 CurrentUser\Root 删除,certPath 用不到。
 func UntrustCA(certPath string) error {
 	switch runtime.GOOS {
 	case "darwin":
-		return run(exec.Command("security", "delete-certificate",
+		return run(command("security", "delete-certificate",
 			"-c", caCommonName, "-t", loginKeychain()))
 	case "windows":
-		return run(exec.Command("certutil", "-user", "-delstore", "Root", caCommonName))
+		return run(command("certutil", "-user", "-delstore", "Root", caCommonName))
 	default:
 		return fmt.Errorf("暂不支持该系统: %s", runtime.GOOS)
 	}
@@ -76,13 +80,13 @@ func domainTrusted(admin bool) bool {
 	if admin {
 		args = append(args, "-d")
 	}
-	out, _ := exec.Command("security", args...).CombinedOutput()
+	out, _ := command("security", args...).CombinedOutput()
 	return strings.Contains(string(out), caCommonName)
 }
 
 // loginKeychain 返回当前用户 login 钥匙串的路径。
 func loginKeychain() string {
-	if out, err := exec.Command("security", "login-keychain").Output(); err == nil {
+	if out, err := command("security", "login-keychain").Output(); err == nil {
 		if p := strings.Trim(strings.TrimSpace(string(out)), `"`); p != "" {
 			return p
 		}

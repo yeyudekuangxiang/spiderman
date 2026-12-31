@@ -3,7 +3,6 @@ package scraper
 import (
 	"errors"
 	"fmt"
-	"os/exec"
 	"strings"
 )
 
@@ -27,7 +26,7 @@ func askAdminPassword(prompt string) (string, error) {
 	script := `text returned of (display dialog "` + esc(prompt) +
 		`" with title "Spiderman" with icon note default answer "" with hidden answer ` +
 		`buttons {"取消", "确定"} default button "确定")`
-	out, err := exec.Command("osascript", "-e", script).Output()
+	out, err := command("osascript", "-e", script).Output()
 	if err != nil {
 		return "", ErrAuthCancelled // 点取消时 osascript 以非 0 退出
 	}
@@ -37,7 +36,7 @@ func askAdminPassword(prompt string) (string, error) {
 // sudoRun 以 root 执行一段 shell 命令。密码经标准输入喂给 sudo,
 // 不进命令行参数(否则会出现在进程列表里)、不落盘、不打日志。
 func sudoRun(password, shellCmd string) error {
-	cmd := exec.Command("sudo", "-S", "-p", "", "/bin/sh", "-c", shellCmd)
+	cmd := command("sudo", "-S", "-p", "", "/bin/sh", "-c", shellCmd)
 	cmd.Stdin = strings.NewReader(password + "\n")
 	out, err := cmd.CombinedOutput()
 	if err == nil {
