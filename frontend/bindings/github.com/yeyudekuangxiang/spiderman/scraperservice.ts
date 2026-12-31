@@ -96,6 +96,14 @@ export function StopProxy(): $CancellablePromise<$models.Status> {
 }
 
 /**
+ * TestToast 弹一条示例悬浮提示,用来确认提示能浮在其它应用(如微信)之上。
+ * 走的是和真实抓取完全相同的通道,所以它能看到就代表抓到时也能看到。
+ */
+export function TestToast(): $CancellablePromise<void> {
+    return $Call.ByID(2157221142);
+}
+
+/**
  * TrustCA 把自建 CA 装进当前用户信任域(弹系统授权框)。
  */
 export function TrustCA(): $CancellablePromise<$models.Status> {
@@ -103,7 +111,7 @@ export function TrustCA(): $CancellablePromise<$models.Status> {
 }
 
 /**
- * UntrustCA 从当前用户信任域移除自建 CA(弹系统授权框)。
+ * UntrustCA 从信任库移除自建 CA(弹我们自己的密码框)。
  */
 export function UntrustCA(): $CancellablePromise<$models.Status> {
     return $Call.ByID(3396221754);

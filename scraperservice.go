@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/yeyudekuangxiang/spiderman/internal/scraper"
@@ -43,7 +44,18 @@ type ScraperService struct {
 	addr         string
 	engine       *scraper.Engine
 	proxySetByUs bool // 本次运行是否由我们设过系统代理(用于关闭时自动还原)
+
+	toast      *application.WebviewWindow // 置顶悬浮提示窗(不抢焦点)
+	toastTimer *time.Timer                // 自动隐藏计时器
 }
+
+const (
+	// toastHideAfter 悬浮提示显示多久后自动隐藏。
+	toastHideAfter = 5 * time.Second
+	// toastWidth / toastHeight 悬浮提示窗尺寸,建窗与定位共用。
+	toastWidth  = 380
+	toastHeight = 104
+)
 
 // NewScraperService 加载规则,并加载或生成持久化 CA。
 func NewScraperService() *ScraperService {
@@ -67,6 +79,50 @@ func NewScraperService() *ScraperService {
 func (s *ScraperService) setUI(app *application.App, win *application.WebviewWindow) {
 	s.mu.Lock()
 	s.app, s.win = app, win
+	s.mu.Unlock()
+}
+
+// setToast 注入置顶悬浮提示窗(未导出,不暴露给前端)。
+func (s *ScraperService) setToast(w *application.WebviewWindow) {
+	s.mu.Lock()
+	s.toast = w
+	s.mu.Unlock()
+}
+
+// showToast 把悬浮提示窗挪到主屏右上角并显示,到点自动隐藏。
+// 该窗口是 macOS 的非激活浮动面板:显示在所有应用之上,且不会把焦点从微信抢走。
+// 提示内容由窗口内的前端监听 token:captured 事件自行渲染,这里只负责显示/隐藏。
+func (s *ScraperService) showToast() {
+	s.mu.Lock()
+	w, app := s.toast, s.app
+	s.mu.Unlock()
+	if w == nil {
+		return
+	}
+
+	// 定位:主屏工作区右上角,留出边距。拿不到屏幕信息时就用窗口当前位置。
+	if app != nil {
+		if sc := app.Screen.GetPrimary(); sc != nil {
+			const margin = 18
+			x := sc.WorkArea.X + sc.WorkArea.Width - toastWidth - margin
+			y := sc.WorkArea.Y + margin
+			w.SetPosition(x, y)
+		}
+	}
+	w.Show()
+
+	s.mu.Lock()
+	if s.toastTimer != nil {
+		s.toastTimer.Stop() // 连续抓到多条时顺延,不要提前收起
+	}
+	s.toastTimer = time.AfterFunc(toastHideAfter, func() {
+		s.mu.Lock()
+		tw := s.toast
+		s.mu.Unlock()
+		if tw != nil {
+			tw.Hide()
+		}
+	})
 	s.mu.Unlock()
 }
 
@@ -247,15 +303,18 @@ func (s *ScraperService) TrustCA() (Status, error) {
 		return s.GetStatus(), fmt.Errorf("CA 不可用: %s", caErr)
 	}
 	if err := scraper.TrustCA(path); err != nil {
-		return s.GetStatus(), fmt.Errorf("信任证书失败(可能取消了授权): %w", err)
+		return s.GetStatus(), fmt.Errorf("信任证书失败(取消授权或密码不对): %w", err)
 	}
 	return s.GetStatus(), nil
 }
 
-// UntrustCA 从当前用户信任域移除自建 CA(弹系统授权框)。
+// UntrustCA 从信任库移除自建 CA(弹我们自己的密码框)。
 func (s *ScraperService) UntrustCA() (Status, error) {
 	s.focusUI()
-	if err := scraper.UntrustCA(); err != nil {
+	s.mu.Lock()
+	path := s.caPath
+	s.mu.Unlock()
+	if err := scraper.UntrustCA(path); err != nil {
 		return s.GetStatus(), fmt.Errorf("移除信任失败(可能取消了授权): %w", err)
 	}
 	return s.GetStatus(), nil
@@ -289,6 +348,20 @@ func (s *ScraperService) RestoreSystemProxy() (Status, error) {
 	s.proxySetByUs = false
 	s.mu.Unlock()
 	return s.GetStatus(), nil
+}
+
+// TestToast 弹一条示例悬浮提示,用来确认提示能浮在其它应用(如微信)之上。
+// 走的是和真实抓取完全相同的通道,所以它能看到就代表抓到时也能看到。
+func (s *ScraperService) TestToast() {
+	s.emitCapture(scraper.CaptureEvent{
+		RuleName:   "测试提示",
+		Domain:     "example.com",
+		Token:      "示例 token 1234567890abcdef",
+		Values:     map[string]string{"token": "示例 token 1234567890abcdef"},
+		CapturedAt: time.Now(),
+		Webhook:    "https://example.com/hook",
+		WebhookOK:  true,
+	})
 }
 
 // ExportRules 弹出保存对话框,把当前规则写成 JSON。返回所选路径(取消时为空)。
@@ -388,16 +461,8 @@ func (s *ScraperService) emitCapture(ev scraper.CaptureEvent) {
 	if app != nil {
 		app.Event.Emit("token:captured", ev)
 	}
-	// 系统通知弹到所有应用最上层:抓包时本软件多半在后台,用户正在微信里操作。
-	msg := "抓到「" + ev.RuleName + "」的值"
-	if ev.Webhook != "" {
-		if ev.WebhookOK {
-			msg += "，已推送成功"
-		} else {
-			msg += "，推送失败：" + ev.WebhookErr
-		}
-	}
-	scraper.Notify("Spiderman · Token 抓取", msg)
+	// 抓包时本软件多半在后台(用户正在微信里操作),所以把结果弹到所有应用最上层。
+	s.showToast()
 }
 
 // newID 生成一个短随机 ID 作为规则标识。

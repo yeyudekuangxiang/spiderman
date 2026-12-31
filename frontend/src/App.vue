@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, reactive, onMounted } from 'vue'
 import { Events } from '@wailsio/runtime'
+import ToastView from './ToastView.vue'
 import { ScraperService } from '../bindings/github.com/yeyudekuangxiang/spiderman'
 import type { Status } from '../bindings/github.com/yeyudekuangxiang/spiderman'
 import { Source, type Rule, type Field, type Condition, type CaptureEvent } from '../bindings/github.com/yeyudekuangxiang/spiderman/internal/scraper/models.js'
@@ -162,6 +163,15 @@ async function toggleEnabled(r: Rule) {
   rules.value = (await ScraperService.SaveRule({ ...r, enabled: !r.enabled })) ?? []
 }
 
+// 弹一条示例悬浮提示，用来确认提示能浮在微信等应用之上（走真实抓取同一条通道）。
+async function testToast() {
+  try {
+    await ScraperService.TestToast()
+  } catch (e: any) {
+    flash('测试失败：' + (e?.message ?? e))
+  }
+}
+
 // ---- 导入导出 ----
 async function exportRules() {
   try {
@@ -194,7 +204,11 @@ function fmtTime(iso: string) {
   return isNaN(d.getTime()) ? iso : d.toLocaleTimeString()
 }
 
+// 同一份前端产物同时供主窗口和置顶悬浮提示窗使用，按 hash 区分（见 main.go 的 URL）。
+const isToast = location.hash.replace('#', '') === 'toast'
+
 onMounted(async () => {
+  if (isToast) return // 悬浮提示窗只渲染 ToastView，不拉状态、不建监听
   await Promise.all([refreshStatus(), refreshRules()])
   Events.On('token:captured', (e: { data: any }) => {
     const ev = e.data as CaptureEvent
@@ -206,7 +220,8 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="app">
+  <ToastView v-if="isToast" />
+  <div v-else class="app">
     <header class="topbar">
       <div class="brand">🕷 Spiderman</div>
       <div class="status">
@@ -242,8 +257,10 @@ onMounted(async () => {
       </div>
       <p v-if="status?.error" class="err">{{ status?.error }}</p>
       <p class="hint">
-        代理已随应用自动启动监听。① 点「信任证书」把本地 CA 装进当前用户信任库（弹一次授权框，支持指纹或密码）；
-        ② 点「开启系统代理」（mac 需输一次电脑登录密码）；③ 打开小程序触发请求即可。关闭软件时会自动还原系统代理。
+        代理已随应用自动启动监听。① 点「信任证书」装入本机 CA——这步会弹 <b>macOS 自带</b>的授权框
+        （标题/文案由系统控制，第三方应用改不了，也无法跳过）；② 点「开启系统代理」——这步弹的是
+        <b>Spiderman</b> 自己的密码框。③ 打开小程序触发请求即可。
+        抓到结果会在屏幕右上角浮出提示（显示在所有应用之上）。关闭软件时会自动还原系统代理。
       </p>
     </section>
 
@@ -288,7 +305,12 @@ onMounted(async () => {
 
     <!-- 抓取记录 -->
     <section class="card">
-      <div class="card-head"><h2>抓取记录</h2><span class="spacer"></span><span class="muted">点一条可查看请求全文</span></div>
+      <div class="card-head">
+        <h2>抓取记录</h2>
+        <span class="spacer"></span>
+        <span class="muted">点一条可查看请求全文</span>
+        <button class="btn sm" title="弹一条示例提示，确认提示能浮在微信等应用之上" @click="testToast">测试提示</button>
+      </div>
       <ul class="log">
         <li v-for="(c, i) in captures" :key="i" class="clickable" @click="openDetail(c)">
           <span class="log-time">{{ fmtTime(c.capturedAt) }}</span>

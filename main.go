@@ -5,6 +5,7 @@ import (
 	"log"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
 	"github.com/yeyudekuangxiang/spiderman/internal/scraper"
 )
 
@@ -45,9 +46,43 @@ func main() {
 		URL:              "/",
 	})
 
+	// 抓取结果提示窗:macOS 的非激活浮动面板——显示在所有应用之上(包括微信全屏时),
+	// 且不会把焦点抢走,用户可以一边在微信里操作一边看到"已推送成功/失败"。
+	// 默认隐藏,由 ScraperService 在抓到值时显示、数秒后自动隐藏。
+	toast := app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Name:              "toast",
+		Width:             toastWidth,
+		Height:            toastHeight,
+		Hidden:            true,
+		Frameless:         true,
+		AlwaysOnTop:       true,
+		DisableResize:     true,
+		IgnoreMouseEvents: true, // 纯提示,不截获点击,避免挡住下面应用的操作
+		BackgroundColour:  application.NewRGB(31, 41, 55),
+		URL:               "/#toast",
+		Mac: application.MacWindow{
+			WindowClass: application.MacWindowClassPanel,
+			PanelPreferences: application.MacPanelPreferences{
+				FloatingPanel: true,
+				NonActivating: true,
+				UtilityWindow: true,
+			},
+			WindowLevel: application.MacWindowLevelStatus,
+			CollectionBehavior: application.MacWindowCollectionBehaviorCanJoinAllSpaces |
+				application.MacWindowCollectionBehaviorFullScreenAuxiliary,
+		},
+	})
+
 	// 注入 app 与窗口;并在应用关闭时自动还原系统代理。
 	svc.setUI(app, win)
+	svc.setToast(toast)
 	app.OnShutdown(func() { svc.onShutdown() })
+
+	// 关掉主窗口即退出应用。常驻的隐藏提示窗会让"最后一个窗口关闭即退出"失效,
+	// 所以这里显式退出,避免关窗后进程还在后台跑。
+	win.OnWindowEvent(events.Common.WindowClosing, func(*application.WindowEvent) {
+		app.Quit()
+	})
 
 	// 默认启动代理监听(仅本地监听,不需要授权)。设置系统代理仍由用户手动点按钮,
 	// 避免每次启动都弹密码框。监听失败(如端口被占用)只记日志,用户可在界面重试。
