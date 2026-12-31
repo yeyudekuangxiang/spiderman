@@ -12,11 +12,11 @@
         <key>CFBundleIdentifier</key>
             <string>com.yeyudekuangxiang.spiderman</string>
         <key>CFBundleVersion</key>
-            <string>1.1.0</string>
+            <string>1.0.6</string>
         <key>CFBundleGetInfoString</key>
             <string>按规则抓取 token 的本地代理工具</string>
         <key>CFBundleShortVersionString</key>
-            <string>1.1.0</string>
+            <string>1.0.6</string>
         <key>CFBundleIconFile</key>
             <string>icons</string>
         <key>CFBundleIconName</key>
