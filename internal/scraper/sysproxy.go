@@ -10,7 +10,7 @@ import (
 const winProxyKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings`
 
 // SetSystemProxy 把系统 HTTP/HTTPS 代理设为 hostport。
-//   - macOS:改主网络服务的 web/secure 代理,通过 osascript 走一次管理员授权。
+//   - macOS:改主网络服务的 web/secure 代理。管理员账户直接就能改,不需要密码。
 //   - Windows:写 HKCU 注册表(当前用户,无需管理员)。
 func SetSystemProxy(hostport string) error {
 	host, port, err := net.SplitHostPort(hostport)
@@ -23,11 +23,11 @@ func SetSystemProxy(hostport string) error {
 		if err != nil {
 			return err
 		}
-		qs := shellQuote(svc)
-		cmd := fmt.Sprintf(
-			"networksetup -setwebproxy %s %s %s && networksetup -setsecurewebproxy %s %s %s",
-			qs, host, port, qs, host, port)
-		return withAdmin("Spiderman 需要修改系统代理设置，请输入电脑登录密码", cmd)
+		return darwinNetworksetup(
+			"Spiderman 需要修改系统代理设置，请输入电脑登录密码",
+			[]string{"-setwebproxy", svc, host, port},
+			[]string{"-setsecurewebproxy", svc, host, port},
+		)
 	case "windows":
 		if err := run(command("reg", "add", winProxyKey, "/v", "ProxyServer", "/t", "REG_SZ", "/d", hostport, "/f")); err != nil {
 			return err
@@ -54,11 +54,11 @@ func RestoreSystemProxy() error {
 		if err != nil {
 			return err
 		}
-		qs := shellQuote(svc)
-		cmd := fmt.Sprintf(
-			"networksetup -setwebproxystate %s off && networksetup -setsecurewebproxystate %s off",
-			qs, qs)
-		return withAdmin("Spiderman 需要还原系统代理设置，请输入电脑登录密码", cmd)
+		return darwinNetworksetup(
+			"Spiderman 需要还原系统代理设置，请输入电脑登录密码",
+			[]string{"-setwebproxystate", svc, "off"},
+			[]string{"-setsecurewebproxystate", svc, "off"},
+		)
 	case "windows":
 		if err := run(command("reg", "add", winProxyKey, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", "0", "/f")); err != nil {
 			return err
@@ -68,6 +68,37 @@ func RestoreSystemProxy() error {
 	default:
 		return fmt.Errorf("暂不支持该系统设置代理: %s", runtime.GOOS)
 	}
+}
+
+// darwinNetworksetup 依次执行几条 networksetup 命令。
+//
+// 关键点:改代理**通常不需要 root**。macOS 授权库里 system.preferences.network 是
+// class=user、group=admin、shared=true、timeout 约等于无限,所以管理员账户直接跑
+// networksetup 就能改,全程无弹窗(Charles、Proxyman 这类工具不弹密码框就是这个原因)。
+// 之前统一套一层 sudo 是多余的,才导致每次开关代理都要输密码。
+//
+// 只有在直接执行失败时(例如当前账户不在 admin 组、或策略更严格)才回退到提权,
+// 这时才会弹我们自己的密码框。
+func darwinNetworksetup(prompt string, argv ...[]string) error {
+	var firstErr error
+	for _, args := range argv {
+		if err := run(command("networksetup", args...)); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if firstErr == nil {
+		return nil
+	}
+	// 回退:拼成一条 shell 命令,收一次密码后以 root 执行。
+	parts := make([]string, 0, len(argv))
+	for _, args := range argv {
+		quoted := make([]string, 0, len(args))
+		for _, a := range args {
+			quoted = append(quoted, shellQuote(a))
+		}
+		parts = append(parts, "networksetup "+strings.Join(quoted, " "))
+	}
+	return withAdmin(prompt, strings.Join(parts, " && "))
 }
 
 // primaryNetworkService 找出默认路由所在网卡对应的网络服务名(如 "Wi-Fi")。
