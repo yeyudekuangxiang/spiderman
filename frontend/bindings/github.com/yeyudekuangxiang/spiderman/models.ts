@@ -45,6 +45,16 @@ export interface Status {
     "proxyOn": boolean;
 
     /**
+     * 设置里保存的监听地址
+     */
+    "configAddr": string;
+
+    /**
+     * 保存的地址与正在监听的不一致,需重启生效
+     */
+    "pendingAddr": boolean;
+
+    /**
      * 启动时自动接管系统代理
      */
     "autoTakeover": boolean;

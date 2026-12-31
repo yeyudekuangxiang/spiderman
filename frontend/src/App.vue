@@ -97,6 +97,15 @@ const toggleAuto = () =>
 const settingsOpen = ref(false)
 const helpOpen = ref(false)
 
+// 监听地址：输入框与已保存值分开，保存成功后才一致（按钮据此置灰）。
+const addrInput = ref('')
+function openSettings() {
+  addrInput.value = status.value?.configAddr || status.value?.addr || ''
+  settingsOpen.value = true
+}
+const saveAddr = () =>
+  wrap(() => ScraperService.SetListenAddr(addrInput.value), '已保存，重启应用后生效', '保存失败')
+
 // 顶部总状态：全部就绪才显示绿灯，否则列出缺什么。
 const ready = computed(() => {
   const s = status.value
@@ -226,6 +235,8 @@ function metaSummary(r: Rule) {
 // 规则卡的 ⋯ 菜单，同一时刻只展开一个。
 const menuFor = ref<string | null>(null)
 function toggleMenu(id: string) { menuFor.value = menuFor.value === id ? null : id }
+// 点页面任意处/按 Esc 都关掉已展开的 ⋯ 菜单（菜单与 ⋯ 按钮自身用 @click.stop 拦住）。
+function closeMenu() { menuFor.value = null }
 function withMenuClosed(fn: () => void) { menuFor.value = null; fn() }
 function openDetail(c: CaptureEvent) { detailItem.value = c; detailOpen.value = true }
 function mask(tok: string) {
@@ -246,6 +257,8 @@ const isToast = location.hash.replace('#', '') === 'toast'
 
 onMounted(async () => {
   if (isToast) return // 悬浮提示窗只渲染 ToastView，不拉状态、不建监听
+  window.addEventListener('click', closeMenu)
+  window.addEventListener('keydown', e => { if (e.key === 'Escape') closeMenu() })
   await Promise.all([refreshStatus(), refreshRules()])
   Events.On('token:captured', (e: { data: any }) => {
     const ev = e.data as CaptureEvent
@@ -272,7 +285,7 @@ onMounted(async () => {
       <div class="actions">
         <button v-if="status?.paused" class="btn primary sm" :disabled="busy" @click="resume">恢复抓取</button>
         <button v-else class="btn sm" :disabled="busy || !status?.running" @click="pause">暂停抓取</button>
-        <button class="btn sm icon" title="设置" @click="settingsOpen = true">⚙</button>
+        <button class="btn sm icon" title="设置" @click="openSettings">⚙</button>
       </div>
     </header>
 
@@ -433,21 +446,27 @@ onMounted(async () => {
         <div class="srow">
           <div class="srow-main">
             <div class="srow-title">监听地址</div>
-            <div class="srow-sub muted">改动需重启应用生效</div>
+            <div class="srow-sub muted">
+              <template v-if="status?.pendingAddr">
+                已保存 {{ status?.configAddr }}，当前仍在 {{ status?.addr }} 上监听，重启应用后生效
+              </template>
+              <template v-else>改动后需重启应用生效；端口要避开其它抓包工具（如 Charles 的 8888）</template>
+            </div>
           </div>
-          <code>{{ status?.addr }}</code>
+          <input class="addr" v-model="addrInput" placeholder="127.0.0.1:18789" @keyup.enter="saveAddr" />
+          <button class="btn sm" :disabled="busy || addrInput === status?.configAddr" @click="saveAddr">保存</button>
         </div>
 
         <div class="modal-actions">
-          <button class="btn" @click="helpOpen = true; settingsOpen = false">使用帮助</button>
+          <button class="btn" @click="helpOpen = true">使用帮助</button>
           <span class="spacer"></span>
           <button class="btn primary" @click="settingsOpen = false">完成</button>
         </div>
       </div>
     </div>
 
-    <!-- 使用帮助 -->
-    <div v-if="helpOpen" class="modal-mask" @click.self="helpOpen = false">
+    <!-- 使用帮助：叠在设置之上，关掉后回到设置（从哪儿来回哪儿去） -->
+    <div v-if="helpOpen" class="modal-mask top" @click.self="helpOpen = false">
       <div class="modal wide scroll">
         <h3>使用帮助</h3>
         <ol class="help">
@@ -627,7 +646,7 @@ body {
 .rule-list { display: flex; flex-direction: column; gap: 8px; }
 .rule { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid #eceff3; border-radius: 8px; background: #fbfcfd; }
 .rule:hover { border-color: #dde3ea; }
-.rule.off { opacity: .55; }
+/* 停用的规则只靠左边开关区分，不把整张卡片变淡（变淡会让人以为点不动）。 */
 .rule-main { flex: 1; min-width: 0; }
 .rule-line1 { display: flex; align-items: center; gap: 8px; }
 .rule-name { font-size: 13px; font-weight: 600; color: #111827; }
@@ -637,8 +656,10 @@ body {
 .badge.neutral { background: rgba(156,163,175,.16); color: #6b7280; }
 
 /* 开关 */
-.sw { position: relative; display: inline-flex; flex: none; cursor: pointer; }
-.sw input { position: absolute; opacity: 0; width: 0; height: 0; }
+/* 注意：.modal label / .modal input 的选择器更具体，会把这里的开关样式盖掉
+   （表现为设置里的开关整个看不见、也点不动），所以这几条要带 .modal 一起写。 */
+.sw, .modal label.sw { position: relative; display: inline-flex; flex: none; cursor: pointer; margin: 0; }
+.sw input, .modal label.sw input { position: absolute; opacity: 0; width: 0; height: 0; min-width: 0; margin: 0; padding: 0; }
 .sw .track { width: 30px; height: 17px; border-radius: 999px; background: #d1d5db; transition: background .15s; position: relative; }
 .sw .track::after { content: ''; position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%; background: #fff; transition: transform .15s; }
 .sw input:checked + .track { background: #16a34a; }
@@ -661,6 +682,8 @@ body {
 .srow-title { font-size: 13px; font-weight: 600; color: #111827; }
 .srow-sub { display: flex; align-items: center; gap: 8px; margin-top: 4px; font-size: 12px; min-width: 0; }
 .small { font-size: 11px; }
+/* 同样要盖过 .modal input 的 width:100% */
+.modal input.addr { width: 148px; flex: none; margin-top: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
 .help { margin: 0 0 10px; padding-left: 20px; font-size: 12.8px; color: #374151; line-height: 1.85; }
 .help li { margin-bottom: 4px; }
 .link { background: none; border: none; color: #2563eb; cursor: pointer; padding: 2px 6px; font-size: 13px; }
@@ -683,7 +706,9 @@ code { background: #eef1f5; padding: 1px 6px; border-radius: 4px; color: #374151
 .log-time { color: #6b7280; width: 78px; }
 .log-rule { font-weight: 600; min-width: 90px; }
 
-.modal-mask { position: fixed; inset: 0; background: rgba(17,24,39,.35); display: flex; align-items: center; justify-content: center; padding: 20px; }
+.modal-mask { position: fixed; inset: 0; background: rgba(17,24,39,.35); display: flex; align-items: center; justify-content: center; padding: 20px; z-index: 50; }
+/* 叠在另一个弹窗之上（如设置里打开使用帮助），关掉后回到下面那层 */
+.modal-mask.top { z-index: 60; }
 .modal { background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; padding: 20px; width: 440px; max-width: 94vw; box-shadow: 0 20px 48px rgba(16,24,40,.22); }
 .modal.wide { width: 720px; }
 .modal.scroll { max-height: 86vh; overflow: auto; }

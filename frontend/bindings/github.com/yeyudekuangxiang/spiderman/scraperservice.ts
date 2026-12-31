@@ -75,7 +75,8 @@ export function SetAutoTakeover(on: boolean): $CancellablePromise<$models.Status
 }
 
 /**
- * SetListenAddr 修改监听地址,仅在未运行时允许。
+ * SetListenAddr 保存监听地址。代理现在随应用常驻,改完要重启应用才生效,
+ * 所以这里只校验并落盘,不去动正在跑的监听。
  */
 export function SetListenAddr(addr: string): $CancellablePromise<$models.Status> {
     return $Call.ByID(4277426153, addr);

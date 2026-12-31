@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +29,8 @@ type Status struct {
 	CAPath    string `json:"caPath"`
 	ProxyOn   bool   `json:"proxyOn"` // 系统代理是否已指向本工具
 
+	ConfigAddr   string `json:"configAddr"`         // 设置里保存的监听地址
+	PendingAddr  bool   `json:"pendingAddr"`        // 保存的地址与正在监听的不一致,需重启生效
 	AutoTakeover bool   `json:"autoTakeover"`       // 启动时自动接管系统代理
 	PrevProxy    string `json:"prevProxy"`          // 接管前的原始代理设置(退出时还原成它)
 	ProxyBy      string `json:"proxyBy,omitempty"`  // 系统代理当前指向别处时,那个地址
@@ -229,6 +233,7 @@ func (s *ScraperService) GetStatus() Status {
 		Addr:         s.addr,
 		CAPath:       s.caPath,
 		Error:        s.caErr,
+		ConfigAddr:   s.settings.Addr,
 		AutoTakeover: s.settings.AutoTakeover,
 		PrevProxy:    s.prev.Describe(),
 		Conflict:     s.conflict,
@@ -238,6 +243,7 @@ func (s *ScraperService) GetStatus() Status {
 		st.Paused = s.engine.Paused()
 	}
 	s.mu.Unlock()
+	st.PendingAddr = st.ConfigAddr != "" && st.ConfigAddr != st.Addr
 
 	// 两个检测都要起子进程,放锁外做。
 	if trusted, err := scraper.IsCATrusted(); err == nil {
@@ -328,18 +334,35 @@ func (s *ScraperService) DeleteRule(id string) ([]scraper.Rule, error) {
 	return s.rulesCopyLocked(), nil
 }
 
-// SetListenAddr 修改监听地址,仅在未运行时允许。
+// SetListenAddr 保存监听地址。代理现在随应用常驻,改完要重启应用才生效,
+// 所以这里只校验并落盘,不去动正在跑的监听。
 func (s *ScraperService) SetListenAddr(addr string) (Status, error) {
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		return s.GetStatus(), fmt.Errorf("监听地址不能为空")
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return s.GetStatus(), fmt.Errorf("格式应为 host:port，例如 127.0.0.1:18789")
+	}
+	if host == "" {
+		return s.GetStatus(), fmt.Errorf("请填写监听地址的主机部分，例如 127.0.0.1")
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1 || n > 65535 {
+		return s.GetStatus(), fmt.Errorf("端口需在 1-65535 之间")
+	}
+	if n < 1024 {
+		return s.GetStatus(), fmt.Errorf("1024 以下的端口需要管理员权限，请换一个更大的端口")
+	}
+
 	s.mu.Lock()
-	running := s.engine != nil && s.engine.Running()
-	if running {
-		s.mu.Unlock()
-		return s.GetStatus(), fmt.Errorf("请先停止代理再修改监听地址")
-	}
-	if addr != "" {
-		s.addr = addr
-	}
+	s.settings.Addr = addr
+	st := s.settings
 	s.mu.Unlock()
+	if err := scraper.SaveSettings(st); err != nil {
+		return s.GetStatus(), err
+	}
 	return s.GetStatus(), nil
 }
 
