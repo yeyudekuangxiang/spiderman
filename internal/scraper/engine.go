@@ -3,11 +3,9 @@ package scraper
 import (
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"log/slog"
 	"net"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -308,39 +306,40 @@ func (e *Engine) evaluate(r Rule, ctx evalCtx, detail func() string) {
 		return
 	}
 	primary := ""
+	hasPrimary := false
 	for _, f := range r.Fields {
 		v, ok := ctx.extract(f.Source, f.Key)
 		if (!ok || v == "") && !f.AllowEmpty { // 取不到/空值:除非该字段勾了"允许为空",否则整条不命中
 			return
 		}
 		values[f.Name] = v // 允许为空时 v 为空串,照样带上一起回传
-		if strings.EqualFold(f.Name, "token") {
+		if f.Primary {
 			primary = v
+			hasPrimary = true
 		}
 	}
-	if primary == "" {
-		primary = values[r.Fields[0].Name]
-	}
 
-	// 去重:所有值的组合变了才算新的一次。
-	sig, _ := json.Marshal(values)
-	e.mu.Lock()
-	if e.lastSent[r.ID] == string(sig) {
+	// 去重:仅当某字段被设为"主值"时启用——主值不变就不重复回传;
+	// 没有主值字段则每次命中都回传。
+	if hasPrimary {
+		e.mu.Lock()
+		if last, ok := e.lastSent[r.ID]; ok && last == primary {
+			e.mu.Unlock()
+			return
+		}
+		e.lastSent[r.ID] = primary
 		e.mu.Unlock()
-		return
 	}
-	e.lastSent[r.ID] = string(sig)
-	e.mu.Unlock()
 
 	d := ""
 	if detail != nil {
 		d = detail()
 	}
 	ev := CaptureEvent{
-		RuleID:     r.ID,
-		RuleName:   r.Name,
-		Domain:     r.Domain,
-		Token:      primary,
+		RuleID:   r.ID,
+		RuleName: r.Name,
+		Domain:   r.Domain,
+
 		Values:     values,
 		URL:        ctx.req.URL.String(),
 		Method:     ctx.req.Method,
@@ -358,7 +357,7 @@ func (e *Engine) dispatch(r Rule, ev CaptureEvent) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		err := sendWebhook(ctx, e.webhookCl, r.Webhook, webhookPayload{
 			Rule: r.Name, URL: ev.URL, CapturedAt: ev.CapturedAt,
-			Token: ev.Token, Values: ev.Values,
+			Values: ev.Values,
 		})
 		cancel()
 		if err != nil {

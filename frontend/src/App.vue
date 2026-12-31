@@ -27,7 +27,7 @@ function emptyRule(init: Partial<Rule> = {}): Rule {
   return {
     id: '', name: '', domain: '', path: '', method: '',
     conditions: [],
-    fields: [{ name: 'token', source: Source.SourceRequestHeader, key: '', allowEmpty: false }],
+    fields: [{ name: 'token', source: Source.SourceRequestHeader, key: '', allowEmpty: false, primary: false }],
     webhook: '', enabled: true,
     ...init,
   }
@@ -131,16 +131,20 @@ function openEdit(r: Rule) {
   Object.assign(editing, emptyRule(), JSON.parse(JSON.stringify(r)))
   if (!editing.conditions) editing.conditions = []
   if (!editing.fields || editing.fields.length === 0) {
-    editing.fields = [{ name: 'token', source: Source.SourceRequestHeader, key: '', allowEmpty: false }]
+    editing.fields = [{ name: 'token', source: Source.SourceRequestHeader, key: '', allowEmpty: false, primary: false }]
   }
   editorOpen.value = true
 }
 function closeEditor() { editorOpen.value = false }
 function addField() {
-  editing.fields.push({ name: '', source: Source.SourceRequestHeader, key: '', allowEmpty: false } as Field)
+  editing.fields.push({ name: '', source: Source.SourceRequestHeader, key: '', allowEmpty: false, primary: false } as Field)
 }
 function removeField(i: number) {
   editing.fields.splice(i, 1)
+}
+// 主值单选：选中某个就清掉其它的；取消则没有主值（每次命中都回传）。
+function togglePrimary(i: number, on: boolean) {
+  editing.fields.forEach((f, j) => { f.primary = on && j === i })
 }
 function addCondition() {
   if (!editing.conditions) editing.conditions = []
@@ -242,6 +246,13 @@ function openDetail(c: CaptureEvent) { detailItem.value = c; detailOpen.value = 
 function mask(tok: string) {
   if (!tok) return ''
   return tok.length <= 14 ? tok : tok.slice(0, 8) + '…' + tok.slice(-4)
+}
+// 列表里一行只放得下一个值。优先显示名为 token 的那个（大小写不敏感），
+// 没有就取第一个。后端不再区分主值，这只是展示用的挑选。
+function pickValue(c: CaptureEvent) {
+  const vs = c.values ?? {}
+  const key = Object.keys(vs).find(k => k.toLowerCase() === 'token')
+  return (key ? vs[key] : Object.values(vs)[0]) ?? ''
 }
 function copy(text?: string) {
   if (!text) return
@@ -386,7 +397,7 @@ onMounted(async () => {
         <li v-for="(c, i) in captures" :key="i" class="clickable" @click="openDetail(c)">
           <span class="log-time">{{ fmtTime(c.capturedAt) }}</span>
           <span class="log-rule">{{ c.ruleName }}</span>
-          <code class="log-token">{{ mask(c.token) }}</code>
+          <code class="log-token">{{ mask(pickValue(c)) }}</code>
           <span class="spacer"></span>
           <span v-if="c.webhook" class="badge" :class="c.webhookOk ? 'ok' : 'warn'">
             {{ c.webhookOk ? '已回传' : '回传失败' }}
@@ -527,9 +538,12 @@ onMounted(async () => {
           <label class="allow" title="勾选后：取不到该值也以空串回传，不影响整条命中">
             <input type="checkbox" v-model="f.allowEmpty" />空
           </label>
+          <label class="allow" title="设为主值：用它的值去重，值不变就不重复回传；最多一个主值，不选则每次命中都回传">
+            <input type="checkbox" :checked="f.primary" @change="togglePrimary(i, ($event.target as HTMLInputElement).checked)" />主值
+          </label>
           <button class="x" :disabled="editing.fields.length <= 1" @click="removeField(i)">✕</button>
         </div>
-        <p class="muted mini">「固定值」不查流量：名称作为 webhook 的键，右边填的内容原样作为值一起回传。勾「空」表示该字段取不到也照样回传（默认任一字段为空则整条不命中）。</p>
+        <p class="muted mini">「固定值」不查流量：名称作为 webhook 的键，右边填的内容原样作为值一起回传。勾「空」表示该字段取不到也照样回传（默认任一字段为空则整条不命中）。勾「主值」表示用它做去重（最多一个；都不勾则每次命中都回传）。</p>
 
         <label class="mt">Webhook（命中后回传的地址，可空）
           <input v-model="editing.webhook" placeholder="https://your-server.example.com/api/intake/xxxx" />

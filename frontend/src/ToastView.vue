@@ -26,6 +26,12 @@ function mask(tok: string) {
   if (!tok) return ''
   return tok.length <= 18 ? tok : tok.slice(0, 10) + '…' + tok.slice(-6)
 }
+// 提示条只放得下一个值：优先名为 token 的那个，没有就取第一个（仅展示用）。
+function pickValue(c: CaptureEvent) {
+  const vs = c.values ?? {}
+  const key = Object.keys(vs).find(k => k.toLowerCase() === 'token')
+  return (key ? vs[key] : Object.values(vs)[0]) ?? ''
+}
 </script>
 
 <template>
@@ -39,7 +45,7 @@ function mask(tok: string) {
           {{ statusText(item) }}
         </span>
       </div>
-      <div class="line2">{{ mask(item.token) }}</div>
+      <div class="line2">{{ mask(pickValue(item)) }}</div>
       <div v-if="item.webhook && !item.webhookOk && item.webhookErr" class="line3">
         {{ item.webhookErr }}
       </div>

@@ -90,14 +90,16 @@ func tokenSink(t *testing.T) (*httptest.Server, <-chan map[string]string) {
 	ch := make(chan map[string]string, 8)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var p struct {
-			Token  string            `json:"token"`
+			Token  string            `json:"token"` // 已废弃:断言它必须为空,防止顶层主值被改回来
 			Values map[string]string `json:"values"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&p)
+		if p.Token != "" {
+			t.Errorf("webhook 不应再有顶层 token 字段,实际 %q", p.Token)
+		}
 		if p.Values == nil {
 			p.Values = map[string]string{}
 		}
-		p.Values["_token"] = p.Token
 		ch <- p.Values
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -145,7 +147,7 @@ func TestEngineHTTP(t *testing.T) {
 		Addr: "127.0.0.1:0",
 		Rules: []Rule{{
 			ID: "t", Name: "test", Domain: hostOnly(upHost),
-			Fields:  []Field{{Name: "token", Source: SourceRequestHeader, Key: "X-App-Token"}},
+			Fields:  []Field{{Name: "token", Source: SourceRequestHeader, Key: "X-App-Token", Primary: true}},
 			Webhook: sink.URL, Enabled: true,
 		}},
 	})
@@ -166,7 +168,7 @@ func TestEngineHTTP(t *testing.T) {
 	}
 
 	do("tok-1")
-	if v := waitWebhook(t, ch)["_token"]; v != "tok-1" {
+	if v := waitWebhook(t, ch)["token"]; v != "tok-1" {
 		t.Fatalf("token = %q,期望 tok-1", v)
 	}
 	do("tok-1") // 相同 -> 去重
@@ -176,7 +178,7 @@ func TestEngineHTTP(t *testing.T) {
 	case <-time.After(400 * time.Millisecond):
 	}
 	do("tok-2") // 新值 -> 再回传
-	if v := waitWebhook(t, ch)["_token"]; v != "tok-2" {
+	if v := waitWebhook(t, ch)["token"]; v != "tok-2" {
 		t.Fatalf("token = %q,期望 tok-2", v)
 	}
 	do("") // 空值不算抓到
@@ -227,7 +229,7 @@ func TestEngineConditionsAndFields(t *testing.T) {
 	}
 	post("10024", "yes") // 条件满足 -> 命中,带 token 与 mallId
 	v := waitWebhook(t, ch)
-	if v["_token"] != "yes" || v["token"] != "yes" || v["mallId"] != "10024" {
+	if v["token"] != "yes" || v["mallId"] != "10024" {
 		t.Fatalf("回传值不对: %v", v)
 	}
 }
@@ -265,7 +267,7 @@ func TestEngineConstField(t *testing.T) {
 	resp.Body.Close()
 
 	v := waitWebhook(t, ch)
-	if v["_token"] != "tok-1" || v["token"] != "tok-1" || v["accountId"] != "user-01" {
+	if v["token"] != "tok-1" || v["accountId"] != "user-01" {
 		t.Fatalf("回传值不对: %v", v)
 	}
 }
@@ -306,7 +308,7 @@ func TestEngineMITM(t *testing.T) {
 	if !strings.Contains(string(body), "mitm-abc") {
 		t.Fatalf("客户端应仍收到完整响应体,实际: %s", body)
 	}
-	if v := waitWebhook(t, ch)["_token"]; v != "mitm-abc" {
+	if v := waitWebhook(t, ch)["token"]; v != "mitm-abc" {
 		t.Fatalf("token = %q,期望 mitm-abc", v)
 	}
 }
@@ -356,7 +358,7 @@ func TestEngineMixedReqResp(t *testing.T) {
 	resp.Body.Close()
 
 	v := waitWebhook(t, ch)
-	if v["_token"] != "req-token-xyz" || v["token"] != "req-token-xyz" {
+	if v["token"] != "req-token-xyz" {
 		t.Fatalf("token 应取自请求体 = %q,期望 req-token-xyz", v["token"])
 	}
 	if v["nickName"] != "小明" || v["mobile"] != "13800000000" || v["cardNo"] != "VIP888" {
@@ -407,7 +409,7 @@ func TestEngineGzipResponse(t *testing.T) {
 	raw, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 
-	if v := waitWebhook(t, ch)["_token"]; v != "gz-token-1" {
+	if v := waitWebhook(t, ch)["token"]; v != "gz-token-1" {
 		t.Fatalf("压缩响应也应取到 token,实际 %q", v)
 	}
 	// goproxy 默认会删掉客户端的 Accept-Encoding,由 Transport 自己协商并透明解压,
@@ -491,5 +493,70 @@ func TestRegQueryParsing(t *testing.T) {
 	}
 	if got := regSZValue(""); got != "" {
 		t.Errorf("空输出应返回空串,实际 %q", got)
+	}
+}
+
+// 去重由"主值"控制:没有任何字段设为主值时，相同的值也每次都回传;
+// 有主值时，主值不变则去重、主值变了才再发。
+func TestEnginePrimaryDedup(t *testing.T) {
+	sink, ch := tokenSink(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(upstream.Close)
+	upHost := strings.TrimPrefix(upstream.URL, "http://")
+
+	// 无主值：token 字段不设 Primary。
+	e := New(Options{
+		Addr: "127.0.0.1:0",
+		Rules: []Rule{{
+			ID: "np", Name: "noprimary", Domain: hostOnly(upHost),
+			Fields:  []Field{{Name: "token", Source: SourceRequestHeader, Key: "X-App-Token"}},
+			Webhook: sink.URL, Enabled: true,
+		}},
+	})
+	startOnRandomPort(t, e)
+	t.Cleanup(func() { _ = e.Stop() })
+	cl := proxyClient(t, e.Addr(), nil)
+
+	do := func(tok string) {
+		req, _ := http.NewRequest("GET", upstream.URL+"/api/sign", nil)
+		req.Header.Set("X-App-Token", tok)
+		resp, err := cl.Do(req)
+		if err != nil {
+			t.Fatalf("请求失败: %v", err)
+		}
+		resp.Body.Close()
+	}
+
+	// 无主值：同一个值连发两次，两次都应回传。
+	do("same")
+	if v := waitWebhook(t, ch)["token"]; v != "same" {
+		t.Fatalf("第一次应回传 same，实际 %q", v)
+	}
+	do("same")
+	if v := waitWebhook(t, ch)["token"]; v != "same" {
+		t.Fatalf("无主值时相同值也应再次回传，实际 %q", v)
+	}
+
+	// 改成有主值后：相同值去重，不同值才发。
+	e.SetRules([]Rule{{
+		ID: "np", Name: "noprimary", Domain: hostOnly(upHost),
+		Fields:  []Field{{Name: "token", Source: SourceRequestHeader, Key: "X-App-Token", Primary: true}},
+		Webhook: sink.URL, Enabled: true,
+	}})
+	do("p1")
+	if v := waitWebhook(t, ch)["token"]; v != "p1" {
+		t.Fatalf("主值首次应回传 p1，实际 %q", v)
+	}
+	do("p1") // 主值不变 -> 去重
+	select {
+	case got := <-ch:
+		t.Fatalf("主值不变不应回传，却收到 %v", got)
+	case <-time.After(400 * time.Millisecond):
+	}
+	do("p2") // 主值变了 -> 回传
+	if v := waitWebhook(t, ch)["token"]; v != "p2" {
+		t.Fatalf("主值变化应回传 p2，实际 %q", v)
 	}
 }

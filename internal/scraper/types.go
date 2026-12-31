@@ -21,8 +21,8 @@ func (s Source) needsResponse() bool {
 	return s == SourceResponseJSON || s == SourceResponseHeader
 }
 
-// Field 一个要抓取并回传的值。Name 是回传给 webhook 时用的键名(其中名为 token
-// 的字段会作为界面展示的主值)。Source 为 const 时不查流量,Key 里填的内容就是
+// Field 一个要抓取并回传的值。Name 是回传给 webhook 时 values 里用的键名。
+// Primary 决定去重方式(见字段注释)。Source 为 const 时不查流量,Key 里填的内容就是
 // 要原样回传的值。AllowEmpty 为 true 时,该字段取不到/为空也不算失败,会以空串
 // 回传(默认 false:任一字段为空则整条规则不命中)。
 type Field struct {
@@ -30,6 +30,9 @@ type Field struct {
 	Source     Source `json:"source"`
 	Key        string `json:"key"`
 	AllowEmpty bool   `json:"allowEmpty"`
+	// Primary 把该字段设为"主值",用它的值做去重:值不变就不重复回传。
+	// 一条规则最多一个主值;若没有任何字段设为主值,则每次命中都回传(不去重)。
+	Primary bool `json:"primary"`
 }
 
 // Condition 命中判断:在 Source/Key 处取出的值必须等于 Equals,规则才算命中。
@@ -75,8 +78,7 @@ type CaptureEvent struct {
 	RuleID     string            `json:"ruleId"`
 	RuleName   string            `json:"ruleName"`
 	Domain     string            `json:"domain"`
-	Token      string            `json:"token"`  // 主值(名为 token 的字段,或第一个字段)
-	Values     map[string]string `json:"values"` // 所有抓到的值(含参与判断的条件值)
+	Values     map[string]string `json:"values"` // 所有抓到的值(含填了名称的条件值)
 	URL        string            `json:"url"`
 	Method     string            `json:"method"`
 	Detail     string            `json:"detail"`

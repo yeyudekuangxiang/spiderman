@@ -9,13 +9,12 @@ import (
 	"time"
 )
 
-// webhookPayload 回传给接收端的内容。values 含所有抓到的值(字段 + 参与判断的
-// 条件值);token 是其中名为 token 的主值,单列一份方便接收端直接用。
+// webhookPayload 回传给接收端的内容。抓到的值全部放在 values 里(规则的取值字段 +
+// 填了名称的条件值),键名就是规则里配置的名称,不再额外把某个字段提到顶层当"主值"。
 type webhookPayload struct {
 	Rule       string            `json:"rule"`
 	URL        string            `json:"url"`
 	CapturedAt time.Time         `json:"capturedAt"`
-	Token      string            `json:"token,omitempty"`
 	Values     map[string]string `json:"values"`
 }
 

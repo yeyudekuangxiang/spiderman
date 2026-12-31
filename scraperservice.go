@@ -284,10 +284,17 @@ func (s *ScraperService) SaveRule(r scraper.Rule) ([]scraper.Rule, error) {
 	if len(r.Fields) == 0 {
 		return nil, fmt.Errorf("至少需要一个取值字段")
 	}
+	primaries := 0
 	for _, f := range r.Fields {
 		if f.Name == "" || f.Key == "" {
 			return nil, fmt.Errorf("取值字段的名称和 Key 不能为空")
 		}
+		if f.Primary {
+			primaries++
+		}
+	}
+	if primaries > 1 {
+		return nil, fmt.Errorf("只能把一个取值设为主值")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -539,7 +546,6 @@ func (s *ScraperService) TestToast() {
 	s.emitCapture(scraper.CaptureEvent{
 		RuleName:   "测试提示",
 		Domain:     "example.com",
-		Token:      "示例 token 1234567890abcdef",
 		Values:     map[string]string{"token": "示例 token 1234567890abcdef"},
 		CapturedAt: time.Now(),
 		Webhook:    "https://example.com/hook",
