@@ -1,0 +1,13 @@
+# GitHub 的语言识别(Linguist)按各语言的字节数统计。本仓库 build/ 下是 Wails
+# 脚手架生成的各平台打包模板(Android 的 Java/Gradle、iOS 的 Xcode 工程等),
+# 我们并没有在写这些代码,但它们的体积会盖过真正的源码——仅 Android 模板的 .java
+# 就有 110 KB 左右,比全部 Go 代码还多,于是整个项目被标成了 Java。
+# 这里把它们标为 vendored,只是不计入语言统计,文件本身照常保留、打包照常使用。
+build/** linguist-vendored
+
+# wails3 generate bindings 生成的前端绑定:标为生成代码,
+# 既不计入语言统计,在 PR diff 里也默认折叠。
+frontend/bindings/** linguist-generated
+
+# 前端自带的字体与第三方资源,同样不算我们写的代码。
+frontend/public/** linguist-vendored
