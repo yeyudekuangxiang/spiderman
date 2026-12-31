@@ -144,8 +144,15 @@ func IsSystemProxyOn(hostport string) bool {
 		if err != nil {
 			return false
 		}
-		out, _ := command("networksetup", "-getwebproxy", svc).Output()
-		return parseDarwinProxyOn(string(out), host, port)
+		// web 和 secure 两个都要指向我们才算接管成功:
+		// 我们要 MITM 的是 HTTPS,而 macOS 上 https:// 走的是 secure web proxy。
+		// 只看 web 的话,secure 被别的工具占着时会错误地显示"已就绪",实际一个包也抓不到。
+		web, _ := command("networksetup", "-getwebproxy", svc).Output()
+		if !parseDarwinProxyOn(string(web), host, port) {
+			return false
+		}
+		sec, _ := command("networksetup", "-getsecurewebproxy", svc).Output()
+		return parseDarwinProxyOn(string(sec), host, port)
 	case "windows":
 		en, _ := command("reg", "query", winProxyKey, "/v", "ProxyEnable").Output()
 		if !regDWORDIsOne(string(en)) {

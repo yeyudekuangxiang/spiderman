@@ -455,6 +455,7 @@ func (s *ScraperService) takeover() error {
 		// 否则退出时会以为"不是我们设的"而不做还原,代理就永远留在那儿了。
 		s.mu.Lock()
 		s.proxySetByUs = true
+		s.conflict = ""
 		prev := s.prev
 		s.mu.Unlock()
 		_ = scraper.SaveTakeover(scraper.TakeoverState{
@@ -480,6 +481,7 @@ func (s *ScraperService) takeover() error {
 	}
 	s.mu.Lock()
 	s.proxySetByUs = true
+	s.conflict = "" // 接管成功,清掉之前的失败提示,否则告警条会一直挂着
 	s.mu.Unlock()
 	// 落盘:崩溃时还原逻辑跑不到,下次启动靠这份记录找回原始设置。
 	_ = scraper.SaveTakeover(scraper.TakeoverState{
