@@ -47,7 +47,7 @@ type ScraperService struct {
 
 // NewScraperService 加载规则,并加载或生成持久化 CA。
 func NewScraperService() *ScraperService {
-	s := &ScraperService{addr: "127.0.0.1:8888"}
+	s := &ScraperService{addr: "127.0.0.1:18789"}
 	rules, err := scraper.LoadRules()
 	if err != nil {
 		rules = scraper.DefaultRules()
@@ -388,6 +388,16 @@ func (s *ScraperService) emitCapture(ev scraper.CaptureEvent) {
 	if app != nil {
 		app.Event.Emit("token:captured", ev)
 	}
+	// 系统通知弹到所有应用最上层:抓包时本软件多半在后台,用户正在微信里操作。
+	msg := "抓到「" + ev.RuleName + "」的值"
+	if ev.Webhook != "" {
+		if ev.WebhookOK {
+			msg += "，已推送成功"
+		} else {
+			msg += "，推送失败：" + ev.WebhookErr
+		}
+	}
+	scraper.Notify("Spiderman · Token 抓取", msg)
 }
 
 // newID 生成一个短随机 ID 作为规则标识。

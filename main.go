@@ -49,6 +49,12 @@ func main() {
 	svc.setUI(app, win)
 	app.OnShutdown(func() { svc.onShutdown() })
 
+	// 默认启动代理监听(仅本地监听,不需要授权)。设置系统代理仍由用户手动点按钮,
+	// 避免每次启动都弹密码框。监听失败(如端口被占用)只记日志,用户可在界面重试。
+	if _, err := svc.StartProxy(); err != nil {
+		log.Printf("自动启动代理监听失败: %v", err)
+	}
+
 	if err := app.Run(); err != nil {
 		log.Fatal(err)
 	}

@@ -39,7 +39,7 @@ type Options struct {
 	CA          tls.Certificate
 	CAPath      string
 	Rules       []Rule
-	Addr        string // 监听地址,默认 127.0.0.1:8888
+	Addr        string // 监听地址,默认 127.0.0.1:18789
 	OnCapture   func(CaptureEvent)
 	Logger      *slog.Logger
 	UpstreamTLS *tls.Config // 可选,连上游的 TLS 配置
@@ -49,7 +49,7 @@ type Options struct {
 func New(opts Options) *Engine {
 	addr := opts.Addr
 	if addr == "" {
-		addr = "127.0.0.1:8888"
+		addr = "127.0.0.1:18789"
 	}
 	lg := opts.Logger
 	if lg == nil {
@@ -253,10 +253,10 @@ func (e *Engine) evaluate(r Rule, ctx evalCtx, detail func() string) {
 	primary := ""
 	for _, f := range r.Fields {
 		v, ok := ctx.extract(f.Source, f.Key)
-		if !ok || v == "" { // 空值不算抓到
+		if (!ok || v == "") && !f.AllowEmpty { // 取不到/空值:除非该字段勾了"允许为空",否则整条不命中
 			return
 		}
-		values[f.Name] = v
+		values[f.Name] = v // 允许为空时 v 为空串,照样带上一起回传
 		if strings.EqualFold(f.Name, "token") {
 			primary = v
 		}

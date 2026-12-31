@@ -28,7 +28,7 @@ func SetSystemProxy(hostport string) error {
 		cmd := fmt.Sprintf(
 			"networksetup -setwebproxy %s %s %s && networksetup -setsecurewebproxy %s %s %s",
 			qs, host, port, qs, host, port)
-		return osascriptAdmin(cmd)
+		return osascriptAdmin(cmd, "Spiderman 需要修改系统代理设置，请输入电脑登录密码")
 	case "windows":
 		if err := run(exec.Command("reg", "add", winProxyKey, "/v", "ProxyServer", "/t", "REG_SZ", "/d", hostport, "/f")); err != nil {
 			return err
@@ -51,7 +51,7 @@ func RestoreSystemProxy() error {
 		cmd := fmt.Sprintf(
 			"networksetup -setwebproxystate %s off && networksetup -setsecurewebproxystate %s off",
 			qs, qs)
-		return osascriptAdmin(cmd)
+		return osascriptAdmin(cmd, "Spiderman 需要还原系统代理设置，请输入电脑登录密码")
 	case "windows":
 		return run(exec.Command("reg", "add", winProxyKey, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", "0", "/f"))
 	default:
@@ -85,12 +85,16 @@ func primaryNetworkService() (string, error) {
 	return "Wi-Fi", nil
 }
 
-// osascriptAdmin 以管理员身份跑一段 shell 命令(弹系统授权框)。
-func osascriptAdmin(shellCmd string) error {
-	as := `do shell script "` +
-		strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(shellCmd) +
-		`" with administrator privileges`
-	return run(exec.Command("osascript", "-e", as))
+// osascriptAdmin 以管理员身份跑一段 shell 命令。为了让授权弹窗显示我们自己的标题与
+// 说明(而不是默认的 "osascript"),先用带自定义标题的对话框收集密码,再把密码传给
+// `do shell script … password … with administrator privileges`——密码正确时系统不会再
+// 弹那个 "osascript 想要进行更改" 的框。用户点取消则 osascript 报错,run 返回错误。
+func osascriptAdmin(shellCmd, prompt string) error {
+	esc := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace
+	ask := `set thePW to text returned of (display dialog "` + esc(prompt) +
+		`" with title "Spiderman" with icon note default answer "" with hidden answer buttons {"取消", "确定"} default button "确定")`
+	do := `do shell script "` + esc(shellCmd) + `" password thePW with administrator privileges`
+	return run(exec.Command("osascript", "-e", ask, "-e", do))
 }
 
 // shellQuote 用单引号包住字符串,供 POSIX shell 使用。

@@ -26,7 +26,7 @@ function emptyRule(init: Partial<Rule> = {}): Rule {
   return {
     id: '', name: '', domain: '', path: '', method: '',
     conditions: [],
-    fields: [{ name: 'token', source: Source.SourceRequestHeader, key: '' }],
+    fields: [{ name: 'token', source: Source.SourceRequestHeader, key: '', allowEmpty: false }],
     webhook: '', enabled: true,
     ...init,
   }
@@ -99,13 +99,13 @@ function openEdit(r: Rule) {
   Object.assign(editing, emptyRule(), JSON.parse(JSON.stringify(r)))
   if (!editing.conditions) editing.conditions = []
   if (!editing.fields || editing.fields.length === 0) {
-    editing.fields = [{ name: 'token', source: Source.SourceRequestHeader, key: '' }]
+    editing.fields = [{ name: 'token', source: Source.SourceRequestHeader, key: '', allowEmpty: false }]
   }
   editorOpen.value = true
 }
 function closeEditor() { editorOpen.value = false }
 function addField() {
-  editing.fields.push({ name: '', source: Source.SourceRequestHeader, key: '' } as Field)
+  editing.fields.push({ name: '', source: Source.SourceRequestHeader, key: '', allowEmpty: false } as Field)
 }
 function removeField(i: number) {
   editing.fields.splice(i, 1)
@@ -235,15 +235,15 @@ onMounted(async () => {
         <span class="badge" :class="status?.proxyOn ? 'ok' : 'warn'">
           {{ status?.proxyOn ? '系统代理已开' : '系统代理未开' }}
         </span>
-        <span class="muted">→ <code>{{ status?.addr || '127.0.0.1:8888' }}</code></span>
+        <span class="muted">→ <code>{{ status?.addr || '127.0.0.1:18789' }}</code></span>
         <span class="spacer"></span>
         <button v-if="!status?.proxyOn" class="btn sm primary" :disabled="busy" @click="setProxy">开启系统代理</button>
         <button v-else class="btn sm" :disabled="busy" @click="restoreProxy">关闭系统代理</button>
       </div>
       <p v-if="status?.error" class="err">{{ status?.error }}</p>
       <p class="hint">
-        ① 点「信任证书」把本地 CA 装进当前用户信任库（弹一次系统授权框，支持指纹或密码）；
-        ② 点「开启系统代理」（mac 需输一次密码）；③ 启动代理后打开小程序触发请求。关闭软件时会自动还原系统代理。
+        代理已随应用自动启动监听。① 点「信任证书」把本地 CA 装进当前用户信任库（弹一次授权框，支持指纹或密码）；
+        ② 点「开启系统代理」（mac 需输一次电脑登录密码）；③ 打开小程序触发请求即可。关闭软件时会自动还原系统代理。
       </p>
     </section>
 
@@ -342,9 +342,12 @@ onMounted(async () => {
             <option v-for="o in fieldSourceOptions" :key="o.value" :value="o.value">{{ o.label }}</option>
           </select>
           <input class="w-key" v-model="f.key" :placeholder="keyPlaceholder(f.source)" />
+          <label class="allow" title="勾选后：取不到该值也以空串回传，不影响整条命中">
+            <input type="checkbox" v-model="f.allowEmpty" />空
+          </label>
           <button class="x" :disabled="editing.fields.length <= 1" @click="removeField(i)">✕</button>
         </div>
-        <p class="muted mini">「固定值」不查流量：名称作为 webhook 的键，右边填的内容原样作为值一起回传。</p>
+        <p class="muted mini">「固定值」不查流量：名称作为 webhook 的键，右边填的内容原样作为值一起回传。勾「空」表示该字段取不到也照样回传（默认任一字段为空则整条不命中）。</p>
 
         <label class="mt">Webhook（命中后回传的地址，可空）
           <input v-model="editing.webhook" placeholder="https://checkin.../api/intake/xxxx" />
@@ -474,6 +477,8 @@ code { background: #eef1f5; padding: 1px 6px; border-radius: 4px; color: #374151
 .rowline .w-key { flex: 1; }
 .rowline .w-eq { width: 150px; flex: none; }
 .rowline .eq { color: #6b7280; }
+.rowline .allow { display: flex; align-items: center; gap: 3px; white-space: nowrap; color: #6b7280; font-size: 12px; flex: none; }
+.rowline .allow input { width: auto; margin: 0; }
 .x { background: none; border: 1px solid #e5e7eb; color: #9ca3af; border-radius: 6px; cursor: pointer; padding: 6px 9px; }
 .x:hover:not(:disabled) { color: #dc2626; border-color: #fca5a5; }
 .x:disabled { opacity: .4; cursor: not-allowed; }

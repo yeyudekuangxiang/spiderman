@@ -41,12 +41,14 @@ export interface Condition {
 /**
  * Field 一个要抓取并回传的值。Name 是回传给 webhook 时用的键名(其中名为 token
  * 的字段会作为界面展示的主值)。Source 为 const 时不查流量,Key 里填的内容就是
- * 要原样回传的值。
+ * 要原样回传的值。AllowEmpty 为 true 时,该字段取不到/为空也不算失败,会以空串
+ * 回传(默认 false:任一字段为空则整条规则不命中)。
  */
 export interface Field {
     "name": string;
     "source": Source;
     "key": string;
+    "allowEmpty": boolean;
 }
 
 /**
@@ -73,7 +75,7 @@ export interface Rule {
     "conditions"?: Condition[] | null;
 
     /**
-     * 至少一条;全部非空且组合有变化才回传
+     * 至少一条;非空字段都取到且组合有变化才回传(允许为空的字段除外)
      */
     "fields": Field[] | null;
 
