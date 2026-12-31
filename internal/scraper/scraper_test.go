@@ -1,6 +1,8 @@
 package scraper
 
 import (
+	"bytes"
+	"compress/gzip"
 	"crypto/tls"
 	"encoding/json"
 	"io"
@@ -28,23 +30,23 @@ func TestNormalizeJSONPath(t *testing.T) {
 }
 
 func TestMatches(t *testing.T) {
-	base := Rule{Domain: "api.crm.chamshare.cn", Enabled: true}
+	base := Rule{Domain: "api.example.com", Enabled: true}
 	mk := func(method, rawurl string) *http.Request {
 		r, _ := http.NewRequest(method, rawurl, nil)
 		return r
 	}
-	if !base.matches(mk("GET", "https://api.crm.chamshare.cn/daySign?x=1#f")) {
+	if !base.matches(mk("GET", "https://api.example.com/api/sign?x=1#f")) {
 		t.Error("应命中:域名一致,忽略 query/fragment")
 	}
-	if !base.matches(mk("GET", "https://API.CRM.CHAMSHARE.CN:443/daySign")) {
+	if !base.matches(mk("GET", "https://API.EXAMPLE.COM:443/api/sign")) {
 		t.Error("应命中:忽略大小写与端口")
 	}
-	if base.matches(mk("GET", "https://other.example.com/daySign")) {
+	if base.matches(mk("GET", "https://other.example.com/api/sign")) {
 		t.Error("不应命中:域名不同")
 	}
 	wp := base
-	wp.Path = "/daySign"
-	if wp.matches(mk("POST", "https://api.crm.chamshare.cn/daySign/extra")) {
+	wp.Path = "/api/sign"
+	if wp.matches(mk("POST", "https://api.example.com/api/sign/extra")) {
 		t.Error("不应命中:path 精确匹配而非前缀")
 	}
 }
@@ -152,7 +154,7 @@ func TestEngineHTTP(t *testing.T) {
 	cl := proxyClient(t, e.Addr(), nil)
 
 	do := func(tok string) {
-		req, _ := http.NewRequest("GET", upstream.URL+"/daySign", nil)
+		req, _ := http.NewRequest("GET", upstream.URL+"/api/sign", nil)
 		if tok != "" {
 			req.Header.Set("X-App-Token", tok)
 		}
@@ -254,7 +256,7 @@ func TestEngineConstField(t *testing.T) {
 	t.Cleanup(func() { _ = e.Stop() })
 	cl := proxyClient(t, e.Addr(), nil)
 
-	req, _ := http.NewRequest("GET", upstream.URL+"/daySign", nil)
+	req, _ := http.NewRequest("GET", upstream.URL+"/api/sign", nil)
 	req.Header.Set("X-App-Token", "tok-1")
 	resp, err := cl.Do(req)
 	if err != nil {
@@ -331,7 +333,7 @@ func TestEngineMixedReqResp(t *testing.T) {
 		Addr: "127.0.0.1:0", CA: ca,
 		UpstreamTLS: &tls.Config{InsecureSkipVerify: true},
 		Rules: []Rule{{
-			ID: "mix", Name: "静安大悦城", Domain: hostOnly(upHost),
+			ID: "mix", Name: "混合来源", Domain: hostOnly(upHost),
 			Conditions: []Condition{{Name: "mallId", Source: SourceRequestJSON, Key: "body.MallId", Equals: "10024"}},
 			Fields: []Field{
 				{Name: "token", Source: SourceRequestJSON, Key: "body.Header.Token"},
@@ -362,5 +364,99 @@ func TestEngineMixedReqResp(t *testing.T) {
 	}
 	if v["mallId"] != "10024" {
 		t.Fatalf("条件值应回传 mallId=10024,实际 %q", v["mallId"])
+	}
+}
+
+// gzip 响应:服务端按 Accept-Encoding 返回压缩 JSON 时，response.json 仍要取到值。
+// 转发给客户端的 body 必须保持压缩原样，由客户端自己解压。
+func TestEngineGzipResponse(t *testing.T) {
+	sink, ch := tokenSink(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var buf bytes.Buffer
+		zw := gzip.NewWriter(&buf)
+		_, _ = zw.Write([]byte(`{"d":{"token":"gz-token-1"}}`))
+		_ = zw.Close()
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Encoding", "gzip")
+		_, _ = w.Write(buf.Bytes())
+	}))
+	t.Cleanup(upstream.Close)
+	upHost := strings.TrimPrefix(upstream.URL, "http://")
+
+	e := New(Options{
+		Addr: "127.0.0.1:0",
+		Rules: []Rule{{
+			ID: "gz", Name: "gzip", Domain: hostOnly(upHost),
+			Fields:  []Field{{Name: "token", Source: SourceResponseJSON, Key: "d.token"}},
+			Webhook: sink.URL, Enabled: true,
+		}},
+	})
+	startOnRandomPort(t, e)
+	t.Cleanup(func() { _ = e.Stop() })
+
+	// 关掉 Transport 的自动解压,模拟真实客户端(自带 Accept-Encoding: gzip)。
+	pu, _ := url.Parse("http://" + e.Addr())
+	cl := &http.Client{Timeout: 5 * time.Second,
+		Transport: &http.Transport{Proxy: http.ProxyURL(pu), DisableCompression: true}}
+	req, _ := http.NewRequest("GET", upstream.URL+"/api/user", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	resp, err := cl.Do(req)
+	if err != nil {
+		t.Fatalf("请求失败: %v", err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+
+	if v := waitWebhook(t, ch)["_token"]; v != "gz-token-1" {
+		t.Fatalf("压缩响应也应取到 token,实际 %q", v)
+	}
+	// goproxy 默认会删掉客户端的 Accept-Encoding,由 Transport 自己协商并透明解压,
+	// 同时去掉 Content-Encoding。所以客户端这里拿到的是明文,且内容完整。
+	if ce := resp.Header.Get("Content-Encoding"); ce != "" {
+		t.Fatalf("代理应已解压并去掉 Content-Encoding,实际 %q", ce)
+	}
+	if !strings.Contains(string(raw), "gz-token-1") {
+		t.Fatalf("客户端应收到完整响应,实际: %s", raw)
+	}
+}
+
+// 超大响应体:不缓存、不取值，但必须原样转发，不能截断或卡住。
+func TestEngineOversizedResponseForwardedIntact(t *testing.T) {
+	size := maxExtractBody + 1024
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(bytes.Repeat([]byte("x"), size))
+	}))
+	t.Cleanup(upstream.Close)
+	upHost := strings.TrimPrefix(upstream.URL, "http://")
+
+	captured := 0
+	e := New(Options{
+		Addr: "127.0.0.1:0",
+		Rules: []Rule{{
+			ID: "big", Name: "big", Domain: hostOnly(upHost),
+			Fields:  []Field{{Name: "token", Source: SourceResponseJSON, Key: "d.token"}},
+			Enabled: true,
+		}},
+		OnCapture: func(CaptureEvent) { captured++ },
+	})
+	startOnRandomPort(t, e)
+	t.Cleanup(func() { _ = e.Stop() })
+
+	cl := proxyClient(t, e.Addr(), nil)
+	resp, err := cl.Get(upstream.URL + "/big")
+	if err != nil {
+		t.Fatalf("请求失败: %v", err)
+	}
+	n, err := io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		t.Fatalf("读取响应失败: %v", err)
+	}
+	if n != int64(size) {
+		t.Fatalf("超限响应应完整转发,期望 %d 字节,实际 %d", size, n)
+	}
+	if captured != 0 {
+		t.Fatalf("超限响应不应触发抓取,实际 %d 次", captured)
 	}
 }

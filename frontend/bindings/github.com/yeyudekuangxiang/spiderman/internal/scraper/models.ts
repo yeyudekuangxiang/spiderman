@@ -52,7 +52,7 @@ export interface Field {
 }
 
 /**
- * Rule 一条抓取规则,通常对应签到服务里的一个账户。
+ * Rule 一条抓取规则:匹配哪些请求、从中取哪些值、抓到后发到哪里。
  */
 export interface Rule {
     "id": string;

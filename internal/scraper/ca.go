@@ -27,6 +27,18 @@ func caDir() (string, error) {
 	return filepath.Join(dir, "spiderman"), nil
 }
 
+// ensureSecureDir 建目录并确保权限是 0700。里面放着 CA 私钥和带 webhook 密钥的规则,
+// 不能让同机其他用户翻到。对早期版本用 0755 建出来的目录,这里会一并收紧。
+func ensureSecureDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if st, err := os.Stat(dir); err == nil && st.Mode().Perm() != 0o700 {
+		return os.Chmod(dir, 0o700)
+	}
+	return nil
+}
+
 // CAPaths 返回 CA 证书与私钥的文件路径。
 func CAPaths() (certPath, keyPath string, err error) {
 	dir, err := caDir()
@@ -41,6 +53,10 @@ func CAPaths() (certPath, keyPath string, err error) {
 func LoadOrCreateCA() (tls.Certificate, string, error) {
 	certPath, keyPath, err := CAPaths()
 	if err != nil {
+		return tls.Certificate{}, "", err
+	}
+	// 每次启动都确保目录权限正确(含早期版本建出来的 0755 目录)。
+	if err := ensureSecureDir(filepath.Dir(certPath)); err != nil {
 		return tls.Certificate{}, "", err
 	}
 	if fileExists(certPath) && fileExists(keyPath) {
@@ -118,7 +134,7 @@ func generateAndPersistCA(certPath, keyPath string) (tls.Certificate, error) {
 	if err != nil {
 		return tls.Certificate{}, err
 	}
-	if err := os.MkdirAll(filepath.Dir(certPath), 0o755); err != nil {
+	if err := ensureSecureDir(filepath.Dir(certPath)); err != nil {
 		return tls.Certificate{}, err
 	}
 	if err := os.WriteFile(certPath, certPEM, 0o644); err != nil {

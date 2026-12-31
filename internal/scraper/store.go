@@ -16,7 +16,7 @@ func RulesPath() (string, error) {
 	return filepath.Join(dir, "spiderman", "rules.json"), nil
 }
 
-// LoadRules 读取规则文件;文件不存在时返回内置默认规则(含一条长泰示例)。
+// LoadRules 读取规则文件;文件不存在时返回默认规则(空集)。
 func LoadRules() ([]Rule, error) {
 	p, err := RulesPath()
 	if err != nil {
@@ -45,7 +45,7 @@ func SaveRules(rules []Rule) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+	if err := ensureSecureDir(filepath.Dir(p)); err != nil {
 		return err
 	}
 	b, err := json.MarshalIndent(rules, "", "  ")
@@ -59,14 +59,7 @@ func SaveRules(rules []Rule) error {
 	return os.Rename(tmp, p)
 }
 
-// DefaultRules 首次运行的内置规则:一条长泰(chamshare)示例,
-// 从每个已登录请求的 X-App-Token 请求头抓 token。webhook 待用户填。
-func DefaultRules() []Rule {
-	return []Rule{{
-		ID:      "changtai",
-		Name:    "长泰",
-		Domain:  "api.crm.chamshare.cn",
-		Fields:  []Field{{Name: "token", Source: SourceRequestHeader, Key: "X-App-Token"}},
-		Enabled: true,
-	}}
-}
+// DefaultRules 首次运行时的规则集:空。
+// 不预置任何示例规则——规则里的域名和 webhook 都和具体使用场景强绑定,
+// 预置一条反而会误导、甚至让人把值发到不相干的地址。界面上引导新建即可。
+func DefaultRules() []Rule { return nil }

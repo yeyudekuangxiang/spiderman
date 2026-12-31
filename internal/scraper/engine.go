@@ -22,8 +22,7 @@ type Engine struct {
 	lastSent map[string]string // ruleID -> 上次已处理的值,用于去重
 
 	ca          tls.Certificate
-	caPath      string
-	upstreamTLS *tls.Config // 连上游时的 TLS 配置;nil=默认校验。主要给测试用。
+	upstreamTLS *tls.Config // 连上游时的 TLS 配置;nil=正常校验。主要给测试用。
 
 	onCapture func(CaptureEvent)
 	webhookCl *http.Client
@@ -37,7 +36,6 @@ type Engine struct {
 // Options 构造 Engine 的参数。
 type Options struct {
 	CA          tls.Certificate
-	CAPath      string
 	Rules       []Rule
 	Addr        string // 监听地址,默认 127.0.0.1:18789
 	OnCapture   func(CaptureEvent)
@@ -59,7 +57,6 @@ func New(opts Options) *Engine {
 		rules:       opts.Rules,
 		lastSent:    map[string]string{},
 		ca:          opts.CA,
-		caPath:      opts.CAPath,
 		upstreamTLS: opts.UpstreamTLS,
 		onCapture:   opts.OnCapture,
 		webhookCl:   &http.Client{Timeout: 10 * time.Second},
@@ -92,8 +89,7 @@ func (e *Engine) Rules() []Rule {
 	return out
 }
 
-func (e *Engine) Addr() string   { return e.addr }
-func (e *Engine) CAPath() string { return e.caPath }
+func (e *Engine) Addr() string { return e.addr }
 
 func (e *Engine) Running() bool {
 	e.mu.RLock()
@@ -116,8 +112,14 @@ func (e *Engine) Start() error {
 
 	proxy := goproxy.NewProxyHttpServer()
 	proxy.Logger = noopLogger{}
+	// 显式固定连上游时的 TLS 校验。goproxy 默认那份配置的变量名叫
+	// tlsClientSkipVerify,实际内容是空配置(即开启校验),但这名字太容易被后续版本
+	// 改成真的跳过校验——我们是中间人,一旦不校验上游证书就等于把被代理的流量
+	// 暴露给网络上的第三方,所以这里不依赖它的默认值。
 	if e.upstreamTLS != nil {
-		proxy.Tr.TLSClientConfig = e.upstreamTLS
+		proxy.Tr.TLSClientConfig = e.upstreamTLS // 测试里用来连自签名的本地服务
+	} else {
+		proxy.Tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	}
 	mitm := &goproxy.ConnectAction{Action: goproxy.ConnectMitm, TLSConfig: goproxy.TLSConfigFromCA(&e.ca)}
 
@@ -128,8 +130,19 @@ func (e *Engine) Start() error {
 		return goproxy.OkConnect, host
 	})
 	proxy.OnRequest().DoFunc(func(req *http.Request, ctx *goproxy.ProxyCtx) (*http.Request, *http.Response) {
-		body, _ := readAndReset(&req.Body)
-		ctx.UserData = body // 暂存请求体,供同一连接的响应阶段取用(请求体那时已被转发)
+		// 与任何规则都不相干的流量直接放行,连 body 都不读:既省内存,
+		// 也避免把上传的大文件整个缓存下来。
+		if !e.anyRuleMatches(req) {
+			return req, nil
+		}
+		body, truncated := readCapped(&req.Body, maxExtractBody)
+		if truncated {
+			e.log.Warn("请求体超过取值上限,跳过取值", "url", req.URL.String())
+			return req, nil
+		}
+		// 暂存请求体供响应阶段取用(那时请求体已被转发掉)。ProxyCtx 是每请求一个,
+		// 不会和同一连接上的其它请求串掉。
+		ctx.UserData = body
 		e.onRequest(req, body)
 		return req, nil
 	})
@@ -183,6 +196,19 @@ func (e *Engine) shouldMITM(host string) bool {
 	return false
 }
 
+// anyRuleMatches 是否有启用的规则命中这个请求(只看域名/路径/方法,不取值)。
+// 用来在读 body 之前先把无关流量挡掉。
+func (e *Engine) anyRuleMatches(req *http.Request) bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	for _, r := range e.rules {
+		if r.matches(req) {
+			return true
+		}
+	}
+	return false
+}
+
 // ruleUsesResponse 规则是否涉及响应来源。涉及则在 onResponse 阶段评估(那时请求
 // 与响应都在手),否则在 onRequest 阶段评估(请求头与请求体都可用)。
 func ruleUsesResponse(r Rule) bool {
@@ -221,8 +247,16 @@ func (e *Engine) onResponse(resp *http.Response, reqBody []byte) {
 			continue
 		}
 		if !read {
-			respBody, _ = readAndReset(&resp.Body)
 			read = true
+			raw, truncated := readCapped(&resp.Body, maxExtractBody)
+			if truncated {
+				e.log.Warn("响应体超过取值上限,跳过取值", "url", req.URL.String())
+				return
+			}
+			// 多数情况下 goproxy 会删掉客户端的 Accept-Encoding,由 Transport 自行
+			// 协商并透明解压,这里拿到的已是明文。但服务端也可能不管有没有要求就压着返回,
+			// 所以仍按 Content-Encoding 兜底解压一份副本用于取值(不动转发的 body)。
+			respBody = decodeBody(resp.Header, raw)
 		}
 		e.evaluate(r, evalCtx{req: req, reqBody: reqBody, resp: resp, respBody: respBody}, func() string {
 			return dumpRequest(req, reqBody) + "\n\n----- 响应 -----\n" + dumpResponse(resp, respBody)

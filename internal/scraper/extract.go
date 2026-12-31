@@ -1,8 +1,6 @@
 package scraper
 
 import (
-	"bytes"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -25,18 +23,6 @@ func normalizeJSONPath(p string) string {
 	p = bracketIdx.ReplaceAllString(p, ".$1")
 	p = strings.TrimPrefix(p, ".")
 	return p
-}
-
-// readAndReset 读出 body 全部字节并把 body 复位成可再次读取,
-// 这样抓取之后代理仍能把原始请求/响应继续转发。
-func readAndReset(rc *io.ReadCloser) ([]byte, error) {
-	if rc == nil || *rc == nil {
-		return nil, nil
-	}
-	b, err := io.ReadAll(*rc)
-	_ = (*rc).Close()
-	*rc = io.NopCloser(bytes.NewReader(b))
-	return b, err
 }
 
 func jsonVal(body []byte, key string) (string, bool) {

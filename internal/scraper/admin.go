@@ -20,9 +20,9 @@ var ErrAuthCancelled = errors.New("已取消授权")
 // `sudo -S` 执行。子进程是本应用的直接子进程,继承同一个 GUI/审计会话,
 // 以 root 身份写管理员域信任设置时不会再弹系统授权框。
 
-// AskAdminPassword 弹出带自定义标题的密码框,返回用户输入的密码。
+// askAdminPassword 弹出带自定义标题的密码框,返回用户输入的密码。
 // 用户取消时返回 ErrAuthCancelled。
-func AskAdminPassword(prompt string) (string, error) {
+func askAdminPassword(prompt string) (string, error) {
 	esc := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace
 	script := `text returned of (display dialog "` + esc(prompt) +
 		`" with title "Spiderman" with icon note default answer "" with hidden answer ` +
@@ -34,8 +34,9 @@ func AskAdminPassword(prompt string) (string, error) {
 	return strings.TrimRight(string(out), "\r\n"), nil
 }
 
-// SudoRun 以 root 执行一段 shell 命令,密码从标准输入喂给 sudo。
-func SudoRun(password, shellCmd string) error {
+// sudoRun 以 root 执行一段 shell 命令。密码经标准输入喂给 sudo,
+// 不进命令行参数(否则会出现在进程列表里)、不落盘、不打日志。
+func sudoRun(password, shellCmd string) error {
 	cmd := exec.Command("sudo", "-S", "-p", "", "/bin/sh", "-c", shellCmd)
 	cmd.Stdin = strings.NewReader(password + "\n")
 	out, err := cmd.CombinedOutput()
@@ -57,9 +58,9 @@ func SudoRun(password, shellCmd string) error {
 
 // withAdmin 收一次密码并以 root 执行命令。
 func withAdmin(prompt, shellCmd string) error {
-	pw, err := AskAdminPassword(prompt)
+	pw, err := askAdminPassword(prompt)
 	if err != nil {
 		return err
 	}
-	return SudoRun(pw, shellCmd)
+	return sudoRun(pw, shellCmd)
 }

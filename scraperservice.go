@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -268,7 +269,7 @@ func (s *ScraperService) StartProxy() (Status, error) {
 		return s.GetStatus(), fmt.Errorf("CA 不可用: %s", s.caErr)
 	}
 	e := scraper.New(scraper.Options{
-		CA: s.ca, CAPath: s.caPath, Rules: s.rules, Addr: s.addr,
+		CA: s.ca, Rules: s.rules, Addr: s.addr,
 		OnCapture: s.emitCapture,
 	})
 	if err := e.Start(); err != nil {
@@ -303,7 +304,7 @@ func (s *ScraperService) TrustCA() (Status, error) {
 		return s.GetStatus(), fmt.Errorf("CA 不可用: %s", caErr)
 	}
 	if err := scraper.TrustCA(path); err != nil {
-		return s.GetStatus(), fmt.Errorf("信任证书失败(取消授权或密码不对): %w", err)
+		return s.GetStatus(), authErr("信任证书", err)
 	}
 	return s.GetStatus(), nil
 }
@@ -315,7 +316,7 @@ func (s *ScraperService) UntrustCA() (Status, error) {
 	path := s.caPath
 	s.mu.Unlock()
 	if err := scraper.UntrustCA(path); err != nil {
-		return s.GetStatus(), fmt.Errorf("移除信任失败(可能取消了授权): %w", err)
+		return s.GetStatus(), authErr("移除信任", err)
 	}
 	return s.GetStatus(), nil
 }
@@ -330,7 +331,7 @@ func (s *ScraperService) SetSystemProxy() (Status, error) {
 	}
 	s.mu.Unlock()
 	if err := scraper.SetSystemProxy(addr); err != nil {
-		return s.GetStatus(), fmt.Errorf("设置系统代理失败: %w", err)
+		return s.GetStatus(), authErr("设置系统代理", err)
 	}
 	s.mu.Lock()
 	s.proxySetByUs = true
@@ -342,7 +343,7 @@ func (s *ScraperService) SetSystemProxy() (Status, error) {
 func (s *ScraperService) RestoreSystemProxy() (Status, error) {
 	s.focusUI()
 	if err := scraper.RestoreSystemProxy(); err != nil {
-		return s.GetStatus(), fmt.Errorf("还原系统代理失败: %w", err)
+		return s.GetStatus(), authErr("关闭系统代理", err)
 	}
 	s.mu.Lock()
 	s.proxySetByUs = false
@@ -388,7 +389,8 @@ func (s *ScraperService) ExportRules() (string, error) {
 	if !strings.HasSuffix(strings.ToLower(path), ".json") {
 		path += ".json"
 	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
+	// 0600:导出的规则里带着 webhook 地址,那串密钥等同凭据,不要给同机其他用户读。
+	if err := os.WriteFile(path, data, 0o600); err != nil {
 		return "", fmt.Errorf("写入失败: %w", err)
 	}
 	return path, nil
@@ -463,6 +465,15 @@ func (s *ScraperService) emitCapture(ev scraper.CaptureEvent) {
 	}
 	// 抓包时本软件多半在后台(用户正在微信里操作),所以把结果弹到所有应用最上层。
 	s.showToast()
+}
+
+// authErr 把需要授权的操作的错误整理成给用户看的文案:
+// 主动取消不算失败,其余照常报错。
+func authErr(action string, err error) error {
+	if errors.Is(err, scraper.ErrAuthCancelled) {
+		return fmt.Errorf("%s已取消", action)
+	}
+	return fmt.Errorf("%s失败: %w", action, err)
 }
 
 // newID 生成一个短随机 ID 作为规则标识。

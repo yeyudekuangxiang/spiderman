@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// webhookPayload 回传给签到服务的内容。values 含所有抓到的值(字段 + 参与判断的
+// webhookPayload 回传给接收端的内容。values 含所有抓到的值(字段 + 参与判断的
 // 条件值);token 是其中名为 token 的主值,单列一份方便接收端直接用。
 type webhookPayload struct {
 	Rule       string            `json:"rule"`

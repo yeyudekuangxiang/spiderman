@@ -1,24 +1,27 @@
 # spiderman
 
-一个本地抓包小工具：开一个带 MITM 的 HTTP 代理，按你配置的规则从经过的流量里抓 token，抓到后回传到你指定的 webhook（通常是签到服务为每个账户生成的「带密钥地址」）。桌面端用 [Wails v3](https://wails.io) + Vue 构建，和签到服务是两个独立项目。
+一个本地抓包小工具：在本机开一个带 MITM 的 HTTP 代理，按你配置的规则从经过的流量里取值（通常是 token、用户 ID 之类），抓到后 POST 到你指定的 webhook。桌面端用 [Wails v3](https://wails.io) + Vue 构建。
 
-典型用途：某些只有微信小程序登录、没有账号密码接口的平台（如长泰），token 只能从小程序的 HTTPS 请求里拿。装好本地 CA 后，用这个工具代理一次小程序流量，就能自动抓到 `X-App-Token` 并回传入库，省去手动找包、复制粘贴。
+典型用途：某些客户端（例如只能用微信小程序登录的服务）没有公开的账号密码接口，凭据只存在于它自己发出的 HTTPS 请求里。装好本地 CA 后，用这个工具代理一次流量，就能自动把需要的值抓出来并回传到自己的服务，省去手动找包、复制粘贴。
+
+> ⚠️ 这是一个中间人工具，只用来抓**你自己账号**的流量。装 CA 等于让本机信任一个由你自己保管的证书签发机构，请读下面的「安全须知」。
 
 ## 运行环境
 
 - Go 1.26+
 - Node 20+（前端构建）
-- [mkcert](https://github.com/FiloSottile/mkcert)：生成并安装本地可信 CA（`brew install mkcert`）
 - Wails v3 CLI：`go install github.com/wailsapp/wails/v3/cmd/wails3@latest`
+
+不需要 mkcert 或任何外部证书工具：CA 由程序自己生成并保存在本机。
 
 ## 开发 / 构建
 
 ```bash
-wails3 dev      # 热重载开发
-wails3 build    # 打包桌面应用
+wails3 dev        # 热重载开发
+wails3 package    # 打包桌面应用（产物在 bin/）
 ```
 
-纯后端核心（代理 + 规则 + 抓取）可独立测试，不依赖 GUI：
+核心包（代理 + 规则 + 取值）不依赖 GUI，可单独测试：
 
 ```bash
 go test ./internal/scraper/
@@ -26,40 +29,91 @@ go test ./internal/scraper/
 
 ## 使用步骤
 
-1. 点界面上的 **准备证书**（等价于 `mkcert -install`），把本地 CA 装进系统信任库。
-2. 把系统 HTTP 代理设为工具显示的地址（默认 `127.0.0.1:8888`）。
-3. **启动代理**，然后打开目标小程序，触发一次会带 token 的请求。
-4. 命中规则后，token 出现在「抓取记录」里；若规则配了 webhook，会自动回传。
-5. 用完 **停止代理**，并关掉系统代理。
+启动应用后代理会**自动开始监听**（默认 `127.0.0.1:18789`），然后：
 
-> 代理只对命中某条启用规则**域名**的连接做 MITM，其它流量直接隧道透传，不解密、不打扰。
+1. 点 **信任证书**，把本机 CA 装进当前用户的信任库。
+   这一步会弹 **macOS 自带**的授权框，输入电脑登录密码即可。该弹窗的标题与文案由系统控制，第三方程序无法定制，也无法跳过（原因见下）。
+2. 点 **开启系统代理**，把系统 HTTP/HTTPS 代理指向上面的地址。这一步弹的是本应用自己的密码框。
+3. 打开目标客户端，触发一次会带所需值的请求。
+4. 命中规则后，值出现在「抓取记录」里；配了 webhook 就会自动回传。屏幕右上角会浮出提示（显示在所有应用之上，不抢焦点）。
+5. 用完点 **关闭系统代理**。直接退出应用也会自动还原系统代理。
+
+不确定提示能不能正常浮出时，可以先点「测试提示」验证一下，不必等真实抓取。
+
+> 代理只对命中某条启用规则**域名**的连接做 MITM，其余流量直接隧道透传，不解密、不留存。
 
 ## 规则模型
 
-一条规则通常对应签到服务里的一个账户：
+一条规则 = 匹配哪些请求 + 从中取哪些值 + 抓到后发到哪里。
 
 | 字段 | 说明 |
 | --- | --- |
 | `domain` | 必填。精确匹配 host（忽略端口、大小写） |
 | `path` | 可选。精确匹配 URL path（忽略 query 与 `#` fragment）；空=只匹配域名 |
 | `method` | 可选。`GET`/`POST` 等；空=任意 |
-| `source` | 取值位置：`request.header` / `request.json` / `request.form` / `response.json` / `response.header` |
-| `key` | 请求头/响应头名；或 JSON 路径（如 `body.data.list[0].token`，内部用 gjson，`[n]` 与开头的 `body.` 会自动归一化）；或表单字段名 |
+| `conditions` | 可选。命中判断：每条在 `source`/`key` 处取值并要求等于 `equals`，**全部满足**才算命中。用于区分同一套后端下不同来源的流量。填了 `name` 的条件值也会一起回传 |
+| `fields` | 至少一条。要抓取并回传的值，`name` 即回传时的键名；名为 `token` 的作为界面展示的主值 |
 | `webhook` | 命中后回传的地址；空=只在界面提示，不回传 |
+| `enabled` | 是否启用 |
 
-内置一条长泰示例规则：域名 `api.crm.chamshare.cn`，从请求头 `X-App-Token` 取值。首次运行时规则存到 `<用户配置目录>/spiderman/rules.json`。
+`conditions[].source` 与 `fields[].source` 可选：
 
-同一规则抓到相同的 token 会去重，只在值变化时回传一次。
+| 取值来源 | `key` 填什么 |
+| --- | --- |
+| `request.header` / `response.header` | 请求头 / 响应头名，如 `X-App-Token` |
+| `request.json` / `response.json` | JSON 路径，如 `body.data.list[0].token`（内部用 gjson，开头的 `body.` 与 `[n]` 下标会自动归一化） |
+| `request.form` | 表单字段名 |
+| `const` | 仅 `fields` 可用。不查流量，`key` 里填的内容原样作为值回传（用于给接收端带上固定标记） |
+
+`fields[].allowEmpty`：默认为 `false`，即任一字段取不到或为空时整条规则不算命中；勾上后该字段取不到也以空串回传，不影响其它字段。
+
+规则存放在 `<用户配置目录>/spiderman/rules.json`（权限 `0600`）。首次运行不预置任何规则——规则里的域名和 webhook 与具体场景强相关，预置示例容易误导。界面支持规则的新增 / 复制 / 导入 / 导出。
+
+同一条规则抓到的**所有值组合**没变化时会去重，只在值变化时回传一次。
+
+## webhook 契约
+
+命中后向 `webhook` 发 `POST`，`Content-Type: application/json`：
+
+```json
+{
+  "rule": "规则名",
+  "url": "被抓请求的完整 URL",
+  "capturedAt": "2026-01-01T12:00:00+08:00",
+  "token": "名为 token 的那个字段的值",
+  "values": { "token": "...", "其它字段名": "..." }
+}
+```
+
+- `values` 包含所有抓到的字段，以及填了 `name` 的条件值。
+- `token` 只是 `values` 里主值的副本，方便接收端直接取用；没有名为 `token` 的字段时取第一个字段的值。
+- 响应返回 2xx 视为成功，其它状态码或超时（10s）视为失败，界面与浮出提示里会显示失败原因。
 
 ## 结构
 
-- `internal/scraper/`：核心。CA 加载（`ca.go`）、规则匹配（`match.go`）、取值（`extract.go`）、webhook（`webhook.go`）、规则存储（`store.go`）、代理引擎（`engine.go`）。不依赖 Wails，可独立测试。
-- `scraperservice.go`：Wails 服务，把核心包装成前端可调用的方法，并在抓到 token 时发 `token:captured` 事件。
-- `main.go`：Wails 应用入口。
-- `frontend/`：Vue + TypeScript 界面。
+- `internal/scraper/`：核心，不依赖 Wails。
+  - `engine.go` 代理引擎与命中后的处理；`match.go` 请求匹配；`extract.go` 取值；`body.go` 请求/响应体的限额读取与解压；`dump.go` 请求全文整理
+  - `ca.go` 本机 CA 的生成与加载；`trust.go` 信任库读写；`sysproxy.go` 系统代理开关；`admin.go` 自定义密码框 + 提权执行
+  - `store.go` 规则存取；`webhook.go` 回传；`types.go` 规则与事件的数据结构
+- `scraperservice.go`：Wails 服务层，把核心包装成前端可调用的方法，并在抓到值时发 `token:captured` 事件、弹出浮动提示。
+- `main.go`：应用入口。创建主窗口与置顶提示窗，启动时自动开启代理监听。
+- `frontend/`：Vue + TypeScript 界面（`App.vue` 主界面，`ToastView.vue` 浮动提示）。
+
+## 安全须知
+
+- **CA 私钥只在本机生成、从不外传**，存放于 `<用户配置目录>/spiderman/`，目录 `0700`、私钥文件 `0600`。每台设备各自生成，互不相同。
+- 本机信任该 CA 之后，持有这个私钥的人就能对本机伪造任意站点的 HTTPS 证书。**不用的时候点「移除信任」**，尤其是公用电脑。
+- 代理**只监听 `127.0.0.1`**，不接受局域网连接，也没有对外开放的管理接口。
+- 只对命中规则域名的连接做 MITM，其它流量不解密。
+- 连接上游时**开启完整的 TLS 证书校验**（最低 TLS 1.2），不会因为自己是中间人就放行无效的服务端证书。
+- 规则文件与导出的规则文件都是 `0600`：webhook 地址里的密钥等同凭据。
+- 抓到的值只存在于内存与界面列表（最多 50 条，重启即清空），不写日志；日志里只记录规则名与字段个数。
+- 提权相关：修改系统代理需要管理员权限，应用会用自己的密码框收一次密码后通过 `sudo` 执行，密码经标准输入传递，不写进命令行、不落盘、不打日志。
 
 ## 已知限制
 
-- 响应体若为 gzip 压缩，`response.json` 暂不自动解压（长泰用的是请求头，不受影响）。
-- 安卓 7+ 的 app 默认不信任用户安装的 CA，在安卓上 MITM 小程序通常需要 root；Windows / macOS / iOS 装好 CA 即可。
-- token 回传的 webhook 契约：`POST`，body `{"token","rule","source","url","capturedAt"}`。签到服务端用「带密钥的地址」本身识别账户（该端功能待接）。
+- **证书信任那一步的系统弹窗无法定制或跳过。** macOS 的授权库里，`com.apple.trust-settings.user` 与 `com.apple.trust-settings.admin` 分别要求 `authenticate-session-owner` / `authenticate-admin`，这两条规则都是 `allow-root=false`——即便以 root 运行也必须真的弹框认证一次；另一条 `entitled` 要的是 Apple 私有 entitlement，第三方应用拿不到。
+- 响应体若用 brotli（`Content-Encoding: br`）压缩，取值时不解压（gzip / deflate 支持；且代理默认会让上游返回明文，实际很少遇到）。
+- 单个请求或响应体超过 8 MiB 时只转发、不取值，避免把大文件读进内存。
+- Android 7+ 的 app 默认不信任用户安装的 CA，在 Android 上通常需要 root；Windows / macOS / iOS 装好 CA 即可。
+- 系统代理的开关目前只实现了 macOS（`networksetup`）与 Windows（注册表）。

@@ -330,9 +330,9 @@ onMounted(async () => {
       <div class="modal wide scroll">
         <h3>{{ editing.id ? '编辑规则' : '新增规则' }}</h3>
         <div class="grid2">
-          <label>名称 *<input v-model="editing.name" placeholder="如 长泰-我的号" /></label>
-          <label>域名 *<input v-model="editing.domain" placeholder="api.crm.chamshare.cn" /></label>
-          <label>路径（空=只匹配域名）<input v-model="editing.path" placeholder="/daySign" /></label>
+          <label>名称 *<input v-model="editing.name" placeholder="如 我的账号" /></label>
+          <label>域名 *<input v-model="editing.domain" placeholder="api.example.com" /></label>
+          <label>路径（空=只匹配域名）<input v-model="editing.path" placeholder="/api/user/info" /></label>
           <label>方法（空=任意）<input v-model="editing.method" placeholder="POST" /></label>
         </div>
 
@@ -372,7 +372,7 @@ onMounted(async () => {
         <p class="muted mini">「固定值」不查流量：名称作为 webhook 的键，右边填的内容原样作为值一起回传。勾「空」表示该字段取不到也照样回传（默认任一字段为空则整条不命中）。</p>
 
         <label class="mt">Webhook（命中后回传的地址，可空）
-          <input v-model="editing.webhook" placeholder="https://checkin.../api/intake/xxxx" />
+          <input v-model="editing.webhook" placeholder="https://your-server.example.com/api/intake/xxxx" />
         </label>
         <label class="inline"><input type="checkbox" v-model="editing.enabled" /> 启用</label>
 
